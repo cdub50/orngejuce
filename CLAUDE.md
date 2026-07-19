@@ -36,32 +36,6 @@ This project is derived from the [Pamplejuce](https://github.com/sudara/pampleju
 
 The template provides the build system, CI/CD, and project structure. The plugin-specific logic lives in `source/`.
 
-## Build Commands
-
-```bash
-# Configure (run once, or after CMakeLists.txt changes)
-cmake -B Builds -DCMAKE_BUILD_TYPE=Debug
-
-# Build
-cmake --build Builds --config Debug
-
-# Run tests (from project root)
-ctest --test-dir Builds --verbose --output-on-failure
-
-# Or run tests directly
-./Builds/Tests
-
-# Run a single test by name
-./Builds/Tests "[test name]"
-
-# Run benchmarks
-./Builds/Benchmarks
-```
-
-For faster builds, add Ninja: `cmake -B Builds -G Ninja -DCMAKE_BUILD_TYPE=Debug`
-
-On macOS for universal binary: `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`
-
 ## Project Structure
 
 - `source/` - Plugin source code (PluginProcessor, PluginEditor)
