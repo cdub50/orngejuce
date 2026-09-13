@@ -10,15 +10,304 @@ TEST_CASE ("one is equal to one", "[dummy]")
 
 TEST_CASE ("Plugin instance", "[instance]")
 {
-    PluginProcessor testPlugin;
+    ChordGenAudioProcessor testPlugin;
 
     SECTION ("name")
     {
         CHECK_THAT (testPlugin.getName().toStdString(),
-            Catch::Matchers::Equals ("Pamplejuce Demo"));
+            Catch::Matchers::Equals ("ChordGen"));
+    }
+
+    SECTION ("has editor")
+    {
+        CHECK (testPlugin.hasEditor());
+    }
+
+    SECTION ("stereo buses")
+    {
+        auto layouts = testPlugin.getBusesLayout();
+        CHECK (testPlugin.isBusesLayoutSupported (layouts));
     }
 }
 
+TEST_CASE ("generation produces valid data", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+
+    // Use maximum density (1.0) to guarantee all bars generate chords.
+    plugin.setCachedDensityChords (1.0f);
+    plugin.setCachedDensityMelody (1.0f);
+
+    auto data = plugin.generatePublic();
+
+    REQUIRE (data != nullptr);
+    REQUIRE (!data->chords.empty());
+    REQUIRE (!data->melody.empty());
+
+    SECTION ("chord blocks have valid pitches")
+    {
+        for (const auto& chord : data->chords)
+        {
+            CHECK (chord.barIndex >= 0);
+            // At least one pitch should be valid (>= 0).
+            bool hasValidPitch = false;
+            for (int p : chord.pitches)
+            {
+                if (p >= 0) { hasValidPitch = true; break; }
+            }
+            CHECK (hasValidPitch);
+        }
+    }
+
+    SECTION ("melody notes are in range")
+    {
+        for (const auto& note : data->melody)
+        {
+            CHECK ((note.pitch >= 0 && note.pitch < 128));
+            CHECK (note.startBeat >= 0);
+            CHECK (note.duration > 0);
+        }
+    }
+
+    SECTION ("chord count matches bar length")
+    {
+        // Default: 4 bars (barLengthIdx=0 → 4 bars).
+        CHECK (data->chords.size() == 4);
+    }
+}
+
+TEST_CASE ("different root notes produce different root pitches", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+
+    // Use cached setter to directly set the value (bypasses async message queue).
+    plugin.setCachedKeyRoot (0);   // C
+    auto dataC = plugin.generatePublic();
+
+    plugin.setCachedKeyRoot (7);   // G
+    auto dataG = plugin.generatePublic();
+
+    // The first chord's root pitch should differ (C4=60 vs G4=67).
+    CHECK (dataC->chords[0].pitches[0] != dataG->chords[0].pitches[0]);
+}
+
+TEST_CASE ("major vs minor scales produce different chords", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+
+    // Set root to C (MIDI 60).
+    plugin.setCachedKeyRoot (0);
+
+    // Generate with Major scale.
+    plugin.setCachedScaleType (0);  // Major
+    auto dataMajor = plugin.generatePublic();
+
+    // Generate with Minor scale.
+    plugin.setCachedScaleType (1);  // Minor
+    auto dataMinor = plugin.generatePublic();
+
+    // The second note in the first chord should differ (E vs Eb).
+    CHECK (dataMajor->chords[0].pitches[1] != dataMinor->chords[0].pitches[1]);
+}
+
+TEST_CASE ("bar length controls chord count", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+
+    // Use the cached setter methods to directly update the cache (bypassing the async message queue).
+    auto setBarLengthDirect = [&plugin] (int index)
+    {
+        plugin.setCachedBarLength (index);  // 0=4, 1=8, 2=16, 3=32
+        plugin.regenerate();
+    };
+
+    // 4 bars (index 0).
+    setBarLengthDirect (0);
+    auto data4 = plugin.generatePublic();
+    CHECK (data4->chords.size() == 4);
+
+    // 8 bars (index 1).
+    setBarLengthDirect (1);
+    auto data8 = plugin.generatePublic();
+    CHECK (data8->chords.size() == 8);
+
+    // 16 bars (index 2).
+    setBarLengthDirect (2);
+    auto data16 = plugin.generatePublic();
+    CHECK (data16->chords.size() == 16);
+
+    // 32 bars (index 3).
+    setBarLengthDirect (3);
+    auto data32 = plugin.generatePublic();
+    CHECK (data32->chords.size() == 32);
+}
+
+TEST_CASE ("density controls chords per bar", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+
+    // Density 0.0 maps to 1 chord per bar (3-note triad); density 1.0
+    // maps to 4 chords per bar (up to 12 notes). See
+    // ChordGenerator::densityToNumChordsPerBar.
+    plugin.setCachedDensityChords (0.0f);  // 1 chord/bar → triad
+    plugin.regenerate();
+    auto dataMin = plugin.generatePublic();
+    int maxNotesMin = 0;
+    for (const auto& c : dataMin->chords)
+        maxNotesMin = std::max (maxNotesMin, c.numNotes);
+    CHECK (maxNotesMin == 3);  // One triad per bar
+
+    plugin.setCachedDensityChords (1.0f);  // 4 chords/bar
+    plugin.regenerate();
+    auto dataMax = plugin.generatePublic();
+    int maxNotesMax = 0;
+    for (const auto& c : dataMax->chords)
+        maxNotesMax = std::max (maxNotesMax, c.numNotes);
+    CHECK (maxNotesMax == 12);  // Four triads per bar
+    CHECK (maxNotesMax >= maxNotesMin);  // Higher density should produce more notes
+}
+
+namespace
+{
+    bool melodiesEqual (const std::vector<ChordGenAudioProcessor::GeneratedData::MelodyNote>& a,
+                        const std::vector<ChordGenAudioProcessor::GeneratedData::MelodyNote>& b)
+    {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (a[i].pitch != b[i].pitch
+                || !juce::approximatelyEqual (a[i].startBeat, b[i].startBeat)
+                || !juce::approximatelyEqual (a[i].duration, b[i].duration))
+                return false;
+        return true;
+    }
+
+    bool chordsEqual (const std::vector<ChordGenAudioProcessor::GeneratedData::ChordBlock>& a,
+                      const std::vector<ChordGenAudioProcessor::GeneratedData::ChordBlock>& b)
+    {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (a[i].barIndex != b[i].barIndex
+                || a[i].numNotes != b[i].numNotes
+                || a[i].pitches != b[i].pitches)
+                return false;
+        return true;
+    }
+}
+
+TEST_CASE ("regenerating chords keeps the melody", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+
+    // Use maximum density (1.0) to guarantee all bars generate chords/notes.
+    plugin.setCachedDensityChords (1.0f);
+    plugin.setCachedDensityMelody (1.0f);
+
+    // Baseline full generation.
+    plugin.regenerate();
+    auto base = plugin.getGeneratedData();
+    REQUIRE (base != nullptr);
+    REQUIRE (!base->chords.empty());
+    REQUIRE (!base->melody.empty());
+
+    auto baseMelody = base->melody;
+
+    plugin.regenerateChordsWithNewSeed();
+    auto after = plugin.getGeneratedData();
+    REQUIRE (after != nullptr);
+
+    // Melody must be unchanged.
+    CHECK (melodiesEqual (after->melody, baseMelody));
+
+    // Chords should be a fresh pattern (new seed vs baseline seed 0).
+    CHECK (!chordsEqual (after->chords, base->chords));
+}
+
+TEST_CASE ("regenerating melody keeps the chords", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+
+    // Use maximum density (1.0) to guarantee all bars generate chords/notes.
+    plugin.setCachedDensityChords (1.0f);
+    plugin.setCachedDensityMelody (1.0f);
+
+    // Baseline full generation.
+    plugin.regenerate();
+    auto base = plugin.getGeneratedData();
+    REQUIRE (base != nullptr);
+    REQUIRE (!base->chords.empty());
+    REQUIRE (!base->melody.empty());
+
+    auto baseChords = base->chords;
+
+    plugin.regenerateMelodyWithNewSeed();
+    auto after = plugin.getGeneratedData();
+    REQUIRE (after != nullptr);
+
+    // Chords must be unchanged.
+    CHECK (chordsEqual (after->chords, baseChords));
+
+    // Melody should be a fresh line (new seed vs baseline seed 0).
+    CHECK (!melodiesEqual (after->melody, base->melody));
+}
+
+TEST_CASE ("repeated partial regeneration produces new results", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+
+    plugin.setCachedDensityChords (1.0f);
+    plugin.setCachedDensityMelody (1.0f);
+
+    // Baseline full generation.
+    plugin.regenerate();
+    auto base = plugin.getGeneratedData();
+    REQUIRE (base != nullptr);
+
+    // Two consecutive chord regenerations: melody stays fixed, chords change.
+    plugin.regenerateChordsWithNewSeed();
+    auto first = plugin.getGeneratedData();
+    REQUIRE (first != nullptr);
+
+    plugin.regenerateChordsWithNewSeed();
+    auto second = plugin.getGeneratedData();
+    REQUIRE (second != nullptr);
+
+    CHECK (melodiesEqual (first->melody, base->melody));
+    CHECK (melodiesEqual (second->melody, base->melody));
+    CHECK (!chordsEqual (first->chords, second->chords));
+
+    // Two consecutive melody regenerations: chords stay fixed, melody changes.
+    plugin.regenerateMelodyWithNewSeed();
+    auto firstM = plugin.getGeneratedData();
+    REQUIRE (firstM != nullptr);
+
+    plugin.regenerateMelodyWithNewSeed();
+    auto secondM = plugin.getGeneratedData();
+    REQUIRE (secondM != nullptr);
+
+    CHECK (chordsEqual (firstM->chords, second->chords));
+    CHECK (chordsEqual (secondM->chords, second->chords));
+    CHECK (!melodiesEqual (firstM->melody, secondM->melody));
+}
+
+TEST_CASE ("partial regeneration on a fresh plugin", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+
+    // No prior full generation: chords are generated, melody stays empty.
+    plugin.regenerateChordsWithNewSeed();
+    auto chordsOnly = plugin.getGeneratedData();
+    REQUIRE (chordsOnly != nullptr);
+    CHECK (!chordsOnly->chords.empty());
+    CHECK (chordsOnly->melody.empty());
+
+    // Melody regeneration now fills in the melody, keeping those chords.
+    auto keptChords = chordsOnly->chords;
+    plugin.regenerateMelodyWithNewSeed();
+    auto both = plugin.getGeneratedData();
+    REQUIRE (both != nullptr);
+    CHECK (chordsEqual (both->chords, keptChords));
+    CHECK (!both->melody.empty());
+}
 
 #ifdef PAMPLEJUCE_IPP
     #include <ipp.h>

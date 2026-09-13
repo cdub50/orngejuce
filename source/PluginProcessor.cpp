@@ -1,186 +1,534 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <ctime>
 
 //==============================================================================
-PluginProcessor::PluginProcessor()
-     : AudioProcessor (BusesProperties()
-                     #if ! JucePlugin_IsMidiEffect
-                      #if ! JucePlugin_IsSynth
-                       .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
-                      #endif
-                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
-                     #endif
-                       )
+ChordGenAudioProcessor::ChordGenAudioProcessor ()
+    : AudioProcessor (AudioProcessor::BusesProperties()
+                              .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                              .withOutput ("Output", juce::AudioChannelSet::stereo())),
+      lastGeneratedData (std::make_shared<GeneratedData>())
 {
+    // Create APVTS with all parameters (JUCE 8 API).
+    using Parameter = juce::AudioProcessorValueTreeState::Parameter;
+
+    apvts = std::make_unique<juce::AudioProcessorValueTreeState>
+        (*this, nullptr, "Parameters",
+         juce::AudioProcessorValueTreeState::ParameterLayout
+         {
+             // use_host_bpm: Toggle (0=off, 1=on), default off.
+             std::make_unique<Parameter>
+                 (juce::ParameterID { "use_host_bpm", 1 }, "Use Host BPM",
+                  juce::NormalisableRange<float> (0.f, 1.f),
+                  0.f),
+
+             // bpm: Float 30-300, default 120.
+             std::make_unique<Parameter>
+                 (juce::ParameterID { "bpm", 1 }, "BPM",
+                  juce::NormalisableRange<float> (30.f, 300.f, 1.f),
+                  120.f),
+
+             // key_root: Choice C-B (0-11), default C (0).
+             std::make_unique<Parameter>
+                 (juce::ParameterID { "key_root", 1 }, "Key Root",
+                  juce::NormalisableRange<float> (0.f, 1.f, 1.f / 11.f),
+                  0.f),
+
+             // scale_type: Choice Major/Minor/Chromatic (0-2), default Major (0).
+             std::make_unique<Parameter>
+                 (juce::ParameterID { "scale_type", 1 }, "Scale Type",
+                  juce::NormalisableRange<float> (0.f, 1.f, 0.5f),
+                  0.f),
+
+             // bar_length: Choice 4/8/16/32 Bars (0-3), default 4 Bars (0).
+             std::make_unique<Parameter>
+                 (juce::ParameterID { "bar_length", 1 }, "Bar Length",
+                  juce::NormalisableRange<float> (0.f, 1.f, 0.333f),
+                  0.f),
+
+             // chord_density: Float 0.0-1.0, default 0.5.
+             std::make_unique<Parameter>
+                 (juce::ParameterID { "chord_density", 1 }, "Chord Density",
+                  juce::NormalisableRange<float> (0.f, 1.f),
+                  0.5f),
+
+             // melody_density: Float 0.0-1.0, default 0.5.
+             std::make_unique<Parameter>
+                 (juce::ParameterID { "melody_density", 1 }, "Melody Density",
+                  juce::NormalisableRange<float> (0.f, 1.f),
+                  0.5f),
+
+             // humanize: Float 0.0-1.0, default 0.0.
+             std::make_unique<Parameter>
+                 (juce::ParameterID { "humanize", 1 }, "Humanize",
+                  juce::NormalisableRange<float> (0.f, 1.f),
+                  0.f),
+         });
+
+    // Short-hand references (raw pointers from APVTS).
+    useHostBPMParam   = apvts->getParameter ("use_host_bpm");
+    bpmParam          = apvts->getParameter ("bpm");
+    keyRootParam      = apvts->getParameter ("key_root");
+    scaleTypeParam    = apvts->getParameter ("scale_type");
+    barLengthParam    = apvts->getParameter ("bar_length");
+    chordDensityParam = apvts->getParameter ("chord_density");
+    melodyDensityParam= apvts->getParameter ("melody_density");
+    humanizeParam     = apvts->getParameter ("humanize");
+
+    // Initialize cached values.
+    cachedUseHostBPM  = false;
+    cachedKeyRoot     = 0;
+    cachedScaleType   = 0;
+    cachedBarLength   = 0;
+    cachedChordDensity= 0.5f;
+    cachedMelodyDensity= 0.5f;
+    cachedHumanize    = 0.0f;
+
+    // Set up parameter listeners.
+    apvts->addParameterListener ("use_host_bpm",  this);
+    apvts->addParameterListener ("bpm",           this);
+    apvts->addParameterListener ("key_root",      this);
+    apvts->addParameterListener ("scale_type",    this);
+    apvts->addParameterListener ("bar_length",    this);
+    apvts->addParameterListener ("chord_density", this);
+    apvts->addParameterListener ("melody_density",this);
+    apvts->addParameterListener ("humanize",      this);
+
+    // Initialize the sync engine with defaults.
+    syncEngine_.setBarLength (PatternSyncEngine::BarLength::Four);
+    syncEngine_.setBPM (120.f);
+    syncEngine_.setUseHostBPM (false);
 }
 
-PluginProcessor::~PluginProcessor()
+ChordGenAudioProcessor::~ChordGenAudioProcessor ()
 {
 }
 
 //==============================================================================
-const juce::String PluginProcessor::getName() const
+void ChordGenAudioProcessor::prepareToPlay (double, int)
 {
-    return JucePlugin_Name;
-}
+    // Sync the PatternSyncEngine with current parameter values.
+    syncEngine_.setBPM (static_cast<juce::RangedAudioParameter*> (bpmParam)->getValue());
+    syncEngine_.setUseHostBPM (getUseHostBPM());
 
-bool PluginProcessor::acceptsMidi() const
-{
-   #if JucePlugin_WantsMidiInput
-    return true;
-   #else
-    return false;
-   #endif
-}
-
-bool PluginProcessor::producesMidi() const
-{
-   #if JucePlugin_ProducesMidiOutput
-    return true;
-   #else
-    return false;
-   #endif
-}
-
-bool PluginProcessor::isMidiEffect() const
-{
-   #if JucePlugin_IsMidiEffect
-    return true;
-   #else
-    return false;
-   #endif
-}
-
-double PluginProcessor::getTailLengthSeconds() const
-{
-    return 0.0;
-}
-
-int PluginProcessor::getNumPrograms()
-{
-    return 1;   // NB: some hosts don't cope very well if you tell them there are 0 programs,
-                // so this should be at least 1, even if you're not really implementing programs.
-}
-
-int PluginProcessor::getCurrentProgram()
-{
-    return 0;
-}
-
-void PluginProcessor::setCurrentProgram (int index)
-{
-    juce::ignoreUnused (index);
-}
-
-const juce::String PluginProcessor::getProgramName (int index)
-{
-    juce::ignoreUnused (index);
-    return {};
-}
-
-void PluginProcessor::changeProgramName (int index, const juce::String& newName)
-{
-    juce::ignoreUnused (index, newName);
-}
-
-//==============================================================================
-void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
-{
-    // Use this method as the place to do any pre-playback
-    // initialisation that you need..
-    juce::ignoreUnused (sampleRate, samplesPerBlock);
-}
-
-void PluginProcessor::releaseResources()
-{
-    // When playback stops, you can use this as an opportunity to free up any
-    // spare memory, etc.
-}
-
-bool PluginProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
-{
-  #if JucePlugin_IsMidiEffect
-    juce::ignoreUnused (layouts);
-    return true;
-  #else
-    // This is the place where you check if the layout is supported.
-    // In this template code we only support mono or stereo.
-    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::mono()
-     && layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
-        return false;
-
-    // This checks if the input layout matches the output layout
-   #if ! JucePlugin_IsSynth
-    if (layouts.getMainOutputChannelSet() != layouts.getMainInputChannelSet())
-        return false;
-   #endif
-
-    return true;
-  #endif
-}
-
-void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
-                                              juce::MidiBuffer& midiMessages)
-{
-    juce::ignoreUnused (midiMessages);
-
-    juce::ScopedNoDenormals noDenormals;
-    auto totalNumInputChannels  = getTotalNumInputChannels();
-    auto totalNumOutputChannels = getTotalNumOutputChannels();
-
-    // In case we have more outputs than inputs, this code clears any output
-    // channels that didn't contain input data, (because these aren't
-    // guaranteed to be empty - they may contain garbage).
-    // This is here to avoid people getting screaming feedback
-    // when they first compile a plugin, but obviously you don't need to keep
-    // this code if your algorithm always overwrites all the output channels.
-    for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
-        buffer.clear (i, 0, buffer.getNumSamples());
-
-    // This is the place where you'd normally do the guts of your plugin's
-    // audio processing...
-    // Make sure to reset the state if your inner loop is processing
-    // the samples and the outer loop is handling the channels.
-    // Alternatively, you can process the samples with the channels
-    // interleaved by keeping the same state.
-    for (int channel = 0; channel < totalNumInputChannels; ++channel)
+    int barLengthIdx = static_cast<int> (std::round (barLengthParam->getValue() * 3.f));
+    barLengthIdx = juce::jlimit (0, 3, barLengthIdx);
+    PatternSyncEngine::BarLength bl;
+    switch (barLengthIdx)
     {
-        auto* channelData = buffer.getWritePointer (channel);
-        juce::ignoreUnused (channelData);
-        // ..do something to the data...
+        case 0: bl = PatternSyncEngine::BarLength::Four;   break;
+        case 1: bl = PatternSyncEngine::BarLength::Eight;  break;
+        case 2: bl = PatternSyncEngine::BarLength::Sixteen;break;
+        case 3: bl = PatternSyncEngine::BarLength::ThirtyTwo;break;
+        default: bl = PatternSyncEngine::BarLength::Four;  break;
+    }
+    syncEngine_.setBarLength (bl);
+    syncEngine_.reset();
+
+    // Generate initial data.
+    regenerate();
+}
+
+void ChordGenAudioProcessor::releaseResources ()
+{
+}
+
+//==============================================================================
+void ChordGenAudioProcessor::queryHostTransport (juce::AudioPlayHead* inPlayHead)
+{
+    if (!syncEngine_.getUseHostBPM() || inPlayHead == nullptr)
+        return;
+
+    auto positionInfo = inPlayHead->getPosition();
+    if (positionInfo.hasValue() && positionInfo->getIsPlaying())
+    {
+        double hostBPM = positionInfo->getBpm().orFallback (120.0);
+        if (hostBPM > 0.f)
+        {
+            syncEngine_.updateHostBPM (static_cast<float> (hostBPM));
+        }
+    }
+}
+
+void ChordGenAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
+                                          juce::MidiBuffer& midiBuffer)
+{
+    buffer.clear();
+    queryHostTransport (getPlayHead());
+
+    auto outMidi = midiBuffer;
+
+    if (regenerateFlag.exchange (false))
+    {
+        regenerate();
+    }
+
+    auto dataPtr = lastGeneratedData;
+    if (dataPtr == nullptr || dataPtr->chords.empty())
+        return;
+
+    addGeneratedMidiToBuffer (*dataPtr, outMidi,
+                              (int) getSampleRate(), buffer.getNumSamples());
+
+    midiBuffer = outMidi;
+}
+
+void ChordGenAudioProcessor::processBlock (juce::AudioBuffer<double>& buffer,
+                                          juce::MidiBuffer& midiBuffer)
+{
+    buffer.clear();
+    queryHostTransport (getPlayHead());
+
+    auto outMidi = midiBuffer;
+
+    if (regenerateFlag.exchange (false))
+    {
+        regenerate();
+    }
+
+    auto dataPtr = lastGeneratedData;
+    if (dataPtr == nullptr || dataPtr->chords.empty())
+        return;
+
+    addGeneratedMidiToBuffer (*dataPtr, midiBuffer,
+                              (int) getSampleRate(), buffer.getNumSamples());
+}
+
+//==============================================================================
+juce::AudioProcessorEditor* ChordGenAudioProcessor::createEditor()
+{
+    return new ChordGenAudioEditor (*this);
+}
+
+bool ChordGenAudioProcessor::hasEditor() const
+{
+    return true;
+}
+
+const juce::String ChordGenAudioProcessor::getName() const
+{
+    return "ChordGen";
+}
+
+//==============================================================================
+void ChordGenAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    auto xml = apvts->copyState().createXml();
+    juce::MemoryOutputStream (destData, true).writeString (xml->toString());
+}
+
+void ChordGenAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xmlState = getXmlFromBinary (data, sizeInBytes))
+    {
+        apvts->replaceState (juce::ValueTree::fromXml (*xmlState));
+
+        // Re-assign parameter pointers.
+        useHostBPMParam   = apvts->getParameter ("use_host_bpm");
+        bpmParam          = apvts->getParameter ("bpm");
+        keyRootParam      = apvts->getParameter ("key_root");
+        scaleTypeParam    = apvts->getParameter ("scale_type");
+        barLengthParam    = apvts->getParameter ("bar_length");
+        chordDensityParam = apvts->getParameter ("chord_density");
+        melodyDensityParam= apvts->getParameter ("melody_density");
+        humanizeParam     = apvts->getParameter ("humanize");
+
+        // Sync the PatternSyncEngine with restored parameters.
+        syncEngine_.setBPM (static_cast<juce::RangedAudioParameter*> (bpmParam)->getValue());
+        syncEngine_.setUseHostBPM (getUseHostBPM());
+
+        int barLengthIdx = static_cast<int> (std::round (barLengthParam->getValue() * 3.f));
+        barLengthIdx = juce::jlimit (0, 3, barLengthIdx);
+        PatternSyncEngine::BarLength bl;
+        switch (barLengthIdx)
+        {
+            case 0: bl = PatternSyncEngine::BarLength::Four;   break;
+            case 1: bl = PatternSyncEngine::BarLength::Eight;  break;
+            case 2: bl = PatternSyncEngine::BarLength::Sixteen;break;
+            case 3: bl = PatternSyncEngine::BarLength::ThirtyTwo;break;
+            default: bl = PatternSyncEngine::BarLength::Four;  break;
+        }
+        syncEngine_.setBarLength (bl);
+        regenerate();
     }
 }
 
 //==============================================================================
-bool PluginProcessor::hasEditor() const
+bool ChordGenAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-    return true; // (change this to false if you choose to not supply an editor)
-}
-
-juce::AudioProcessorEditor* PluginProcessor::createEditor()
-{
-    return new PluginEditor (*this);
+    auto const& mainOut = layouts.getMainOutputChannelSet();
+    return mainOut == juce::AudioChannelSet::stereo()
+        || mainOut == juce::AudioChannelSet::disabled();
 }
 
 //==============================================================================
-void PluginProcessor::getStateInformation (juce::MemoryBlock& destData)
+std::shared_ptr<ChordGenAudioProcessor::GeneratedData>
+ChordGenAudioProcessor::getGeneratedData() const
 {
-    // You should use this method to store your parameters in the memory block.
-    // You could do that either as raw data, or use the XML or ValueTree classes
-    // as intermediaries to make it easy to save and load complex data.
-    juce::ignoreUnused (destData);
+    return lastGeneratedData;
 }
 
-void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
+void ChordGenAudioProcessor::regenerate()
 {
-    // You should use this method to restore your parameters from this memory block,
-    // whose contents will have been created by the getStateInformation() call.
-    juce::ignoreUnused (data, sizeInBytes);
+    lastGeneratedData = generate (regenerateSeed);
+}
+
+void ChordGenAudioProcessor::regenerateWithNewSeed()
+{
+    regenerateSeed = makeNewSeed();
+    lastGeneratedData = generate (regenerateSeed);
+}
+
+void ChordGenAudioProcessor::regenerateChordsWithNewSeed()
+{
+    regenerateSeed = makeNewSeed();
+
+    auto newData = std::make_shared<GeneratedData>();
+
+    // Keep the existing melody; only chords are regenerated.
+    if (lastGeneratedData != nullptr)
+        newData->melody = lastGeneratedData->melody;
+
+    juce::Random rng (regenerateSeed);
+    newData->chords = generateChords (rng);
+
+    lastGeneratedData = std::move (newData);
+}
+
+void ChordGenAudioProcessor::regenerateMelodyWithNewSeed()
+{
+    regenerateSeed = makeNewSeed();
+
+    auto newData = std::make_shared<GeneratedData>();
+
+    // Keep the existing chords; only melody is regenerated.
+    if (lastGeneratedData != nullptr)
+        newData->chords = lastGeneratedData->chords;
+
+    juce::Random rng (regenerateSeed);
+    // Advance the RNG past chord generation so this melody is identical to
+    // what a full regeneration with the same seed would produce (chords are
+    // always generated first in generate()).
+    (void) generateChords (rng);
+    newData->melody = generateMelody (rng);
+
+    lastGeneratedData = std::move (newData);
+}
+
+juce::uint32 ChordGenAudioProcessor::makeNewSeed()
+{
+    // Millisecond counter plus a monotonic increment: strictly increasing, so
+    // rapid clicks always produce distinct seeds (the ms counter alone can
+    // repeat within the same millisecond).
+    return static_cast<juce::uint32> (juce::Time::getMillisecondCounter()) + seedCounter++;
+}
+
+void ChordGenAudioProcessor::parameterChanged (const juce::String& parameterID, float normalizedValue)
+{
+    if (parameterID == "use_host_bpm")
+    {
+        cachedUseHostBPM = static_cast<bool> (std::round (normalizedValue));
+        syncEngine_.setUseHostBPM (cachedUseHostBPM);
+    }
+    else if (parameterID == "bpm")
+    {
+        float bpmVal = static_cast<juce::RangedAudioParameter*> (bpmParam)->getValue();
+        syncEngine_.setBPM (bpmVal);
+    }
+    else if (parameterID == "key_root")
+    {
+        cachedKeyRoot = static_cast<int> (std::round (normalizedValue * 11.f));
+    }
+    else if (parameterID == "scale_type")
+    {
+        cachedScaleType = static_cast<int> (std::round (normalizedValue * 2.f));
+    }
+    else if (parameterID == "bar_length")
+    {
+        cachedBarLength = static_cast<int> (std::round (normalizedValue * 3.f));
+        int idx = juce::jlimit (0, 3, cachedBarLength);
+        PatternSyncEngine::BarLength bl;
+        switch (idx)
+        {
+            case 0: bl = PatternSyncEngine::BarLength::Four;   break;
+            case 1: bl = PatternSyncEngine::BarLength::Eight;  break;
+            case 2: bl = PatternSyncEngine::BarLength::Sixteen;break;
+            case 3: bl = PatternSyncEngine::BarLength::ThirtyTwo;break;
+            default: bl = PatternSyncEngine::BarLength::Four;  break;
+        }
+        syncEngine_.setBarLength (bl);
+        syncEngine_.reset();
+    }
+    else if (parameterID == "chord_density")
+    {
+        cachedChordDensity = chordDensityParam->getValue();
+    }
+    else if (parameterID == "melody_density")
+    {
+        cachedMelodyDensity = melodyDensityParam->getValue();
+    }
+    else if (parameterID == "humanize")
+    {
+        cachedHumanize = humanizeParam->getValue();
+    }
 }
 
 //==============================================================================
-// This creates new instances of the plugin..
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+std::shared_ptr<ChordGenAudioProcessor::GeneratedData>
+ChordGenAudioProcessor::generate (juce::uint32 seed)
 {
-    return new PluginProcessor();
+    auto result = std::make_shared<GeneratedData>();
+
+    // Deterministic seed based on root note and scale (or explicit seed).
+    juce::Random rng (seed == 0
+                      ? (cachedKeyRoot * 31 + cachedScaleType * 17 + 42)
+                      : seed);
+
+    // Chords are generated first, then melody from the same RNG — this order
+    // is relied upon by regenerateMelodyWithNewSeed().
+    result->chords = generateChords (rng);
+    result->melody = generateMelody (rng);
+
+    return result;
+}
+
+std::vector<ChordGenAudioProcessor::GeneratedData::ChordBlock>
+ChordGenAudioProcessor::generateChords (juce::Random& rng)
+{
+    // Key root MIDI pitch: C4 (60) + root note offset.
+    int rootMidi = 60 + cachedKeyRoot;
+    auto scale   = MusicTheoryEngine::intToScaleType (cachedScaleType);
+
+    // Sync the PatternSyncEngine with current parameters.
+    syncEngine_.setBarLength (PatternSyncEngine::BarLength (cachedBarLength));
+    syncEngine_.setBPM (syncEngine_.getEffectiveBPM());
+
+    //----- Generate chords using ChordGenerator -----
+    auto chordBlocks = ChordGenerator::generate (
+        syncEngine_, rootMidi, scale, cachedChordDensity, rng);
+
+    std::vector<GeneratedData::ChordBlock> chords;
+    chords.reserve (static_cast<std::size_t> (chordBlocks.size()));
+
+    for (const auto& chordBlock : chordBlocks)
+    {
+        GeneratedData::ChordBlock db;
+        db.barIndex = chordBlock.barIndex;
+        std::copy (std::begin (chordBlock.pitches),
+                   std::begin (chordBlock.pitches) + chordBlock.numNotes,
+                   std::begin (db.pitches));
+        std::fill (std::begin (db.pitches) + chordBlock.numNotes,
+                   std::end (db.pitches), -1);
+        db.numNotes = chordBlock.numNotes;
+        chords.push_back (std::move (db));
+    }
+
+    return chords;
+}
+
+std::vector<ChordGenAudioProcessor::GeneratedData::MelodyNote>
+ChordGenAudioProcessor::generateMelody (juce::Random& rng)
+{
+    // Key root MIDI pitch: C4 (60) + root note offset.
+    int rootMidi = 60 + cachedKeyRoot;
+    auto scale   = MusicTheoryEngine::intToScaleType (cachedScaleType);
+
+    // Sync the PatternSyncEngine with current parameters.
+    syncEngine_.setBarLength (PatternSyncEngine::BarLength (cachedBarLength));
+    syncEngine_.setBPM (syncEngine_.getEffectiveBPM());
+
+    //----- Generate melody using MelodyGenerator -----
+    auto melodyNotes = MelodyGenerator::generate (
+        syncEngine_, rootMidi, scale, cachedMelodyDensity, rng);
+
+    std::vector<GeneratedData::MelodyNote> melody;
+    melody.reserve (static_cast<std::size_t> (melodyNotes.size()));
+
+    for (const auto& mNote : melodyNotes)
+    {
+        GeneratedData::MelodyNote dn;
+        dn.pitch       = mNote.pitch;
+        dn.startBeat   = mNote.startBeat;
+        dn.duration    = mNote.duration;
+        melody.push_back (std::move (dn));
+    }
+
+    return melody;
+}
+
+//==============================================================================
+void ChordGenAudioProcessor::addGeneratedMidiToBuffer (
+    const GeneratedData& data, juce::MidiBuffer& outputBuffer,
+    int sampleRate, int /*blockSize*/) const
+{
+    // Get the effective BPM from the sync engine (may be host BPM).
+    float bpm = syncEngine_.getEffectiveBPM();
+    if (bpm <= 0.f) bpm = 120.f;
+
+    // Calculate samples per quarter note.
+    double samplesPerQuarter = static_cast<double> (sampleRate) * 60.0 / static_cast<double> (bpm);
+
+    // Get humanize value for timing randomization.
+    float humanize = cachedHumanize;
+
+    // Process chord notes (Note On → Note Off pairs).
+    for (const auto& chord : data.chords)
+    {
+        for (int i = 0; i < chord.numNotes; ++i)
+        {
+            int pitch = chord.pitches[static_cast<size_t> (i)];
+            if (pitch < 0 || pitch >= 128) continue;
+
+            // Apply humanization: slight random offset to note-on time.
+            int sampleOffset = 0;
+            if (humanize > 0.f)
+            {
+                double maxOffset = samplesPerQuarter * humanize * 0.5;
+                int maxInt = static_cast<int> (maxOffset);
+                juce::Random rng;
+                sampleOffset = rng.nextInt (juce::Range<int> (-maxInt, maxInt));
+            }
+
+            // Note On at calculated sample offset.
+            int noteOnSample = sampleOffset;
+            outputBuffer.addEvent (juce::MidiMessage::noteOn (1, static_cast<unsigned char> (pitch),
+                                                             static_cast<unsigned char> (100)),
+                                          noteOnSample);
+
+            // Note Off one quarter note later (default duration).
+            int noteOffSample = static_cast<int> (samplesPerQuarter) + sampleOffset;
+            outputBuffer.addEvent (juce::MidiMessage::noteOff (1, static_cast<unsigned char> (pitch),
+                                                              static_cast<unsigned char> (100)),
+                                   noteOffSample);
+        }
+    }
+
+    // Process melody notes (Note On → Note Off pairs).
+    for (const auto& melodyNote : data.melody)
+    {
+        int pitch = melodyNote.pitch;
+        if (pitch < 0 || pitch >= 128) continue;
+
+        int startSample = static_cast<int> (melodyNote.startBeat * samplesPerQuarter);
+
+        int sampleOffset = 0;
+        if (humanize > 0.f)
+        {
+            double maxOffset = samplesPerQuarter * humanize * 0.5;
+            int maxInt = static_cast<int> (maxOffset);
+            juce::Random rng;
+            sampleOffset = rng.nextInt (juce::Range<int> (-maxInt, maxInt));
+        }
+
+        int noteOnSample = startSample + sampleOffset;
+        outputBuffer.addEvent (juce::MidiMessage::noteOn (1, static_cast<unsigned char> (pitch),
+                                                         static_cast<unsigned char> (80)),
+                                      noteOnSample);
+
+        int noteOffSample = static_cast<int> ((melodyNote.startBeat + melodyNote.duration) * samplesPerQuarter)
+                            + sampleOffset;
+        outputBuffer.addEvent (juce::MidiMessage::noteOff (1, static_cast<unsigned char> (pitch),
+                                                          static_cast<unsigned char> (80)),
+                               noteOffSample);
+    }
 }

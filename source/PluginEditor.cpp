@@ -1,48 +1,379 @@
 #include "PluginEditor.h"
+#include "PianoRollComponent.h"
 
-PluginEditor::PluginEditor (PluginProcessor& p)
-    : AudioProcessorEditor (&p), processorRef (p)
+//==============================================================================
+ChordGenAudioEditor::ChordGenAudioEditor (ChordGenAudioProcessor& proc)
+    : AudioProcessorEditor (&proc),
+      audioProcessor (proc)
 {
-    juce::ignoreUnused (processorRef);
+    // Initialize all UI controls.
+    setupControls();
 
-    addAndMakeVisible (inspectButton);
+    // Add the piano roll component.
+    pianoRoll = std::make_unique<PianoRollComponent> (audioProcessor);
+    addAndMakeVisible (*pianoRoll);
 
-    // this chunk of code instantiates and opens the melatonin inspector
-    inspectButton.onClick = [&] {
-        if (!inspector)
+    // Set initial sizes (min height keeps all left-panel controls visible).
+    setSize (950, 700);
+    setResizeLimits (700, 640, 1600, 1200);
+}
+
+ChordGenAudioEditor::~ChordGenAudioEditor ()
+{
+}
+
+//==============================================================================
+void ChordGenAudioEditor::setupControls()
+{
+    //----- Key Root Label -----
+    keyRootLabel = std::make_unique<juce::Label> ("keyRootLabel", "Key Root");
+    keyRootLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
+    keyRootLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    keyRootLabel->setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (*keyRootLabel);
+
+    //----- Key Root ComboBox -----
+    keyRootComboBox.addItemList (ChordGenAudioProcessor::rootNoteNames, 1);
+    keyRootComboBox.setEditableText (false);
+    keyRootComboBox.setTextWhenNothingSelected ("Select Key");
+    keyRootComboBox.setSelectedId (audioProcessor.getKeyRootIndex() + 1);
+    keyRootComboBox.onChange = [this]
+    {
+        int idx = keyRootComboBox.getSelectedId() - 1;
+        if (idx >= 0 && idx <= 11)
         {
-            inspector = std::make_unique<melatonin::Inspector> (*this);
-            inspector->onClose = [this]() { inspector.reset(); };
+            audioProcessor.setKeyRootValue (static_cast<float> (idx) / 11.f);
+            onParameterChange();
         }
+    };
+    addAndMakeVisible (keyRootComboBox);
 
-        inspector->setVisible (true);
+    //----- Scale Type Label -----
+    scaleTypeLabel = std::make_unique<juce::Label> ("scaleTypeLabel", "Scale");
+    scaleTypeLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
+    scaleTypeLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    scaleTypeLabel->setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (*scaleTypeLabel);
+
+    //----- Scale Type ComboBox -----
+    scaleTypeComboBox.addItemList (ChordGenAudioProcessor::scaleNames, 1);
+    scaleTypeComboBox.setEditableText (false);
+    scaleTypeComboBox.setTextWhenNothingSelected ("Select Scale");
+    scaleTypeComboBox.setSelectedId (audioProcessor.getScaleTypeIndex() + 1);
+    scaleTypeComboBox.onChange = [this]
+    {
+        int idx = scaleTypeComboBox.getSelectedId() - 1;
+        if (idx >= 0 && idx <= 2)
+        {
+            audioProcessor.setScaleTypeValue (static_cast<float> (idx) / 2.f);
+            onParameterChange();
+        }
+    };
+    addAndMakeVisible (scaleTypeComboBox);
+
+    //----- Bar Length Label -----
+    barLengthLabel = std::make_unique<juce::Label> ("barLengthLabel", "Bar Length");
+    barLengthLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
+    barLengthLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    barLengthLabel->setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (*barLengthLabel);
+
+    //----- Bar Length ComboBox -----
+    barLengthComboBox.addItemList (ChordGenAudioProcessor::barLengthNames, 1);
+    barLengthComboBox.setEditableText (false);
+    barLengthComboBox.setTextWhenNothingSelected ("Select Bar Length");
+    barLengthComboBox.setSelectedId (audioProcessor.getBarLengthIndex() + 1);
+    barLengthComboBox.onChange = [this]
+    {
+        int idx = barLengthComboBox.getSelectedId() - 1;
+        if (idx >= 0 && idx <= 3)
+        {
+            audioProcessor.setBarLengthValue (static_cast<float> (idx) / 3.f);
+            onParameterChange();
+        }
+    };
+    addAndMakeVisible (barLengthComboBox);
+
+    //----- BPM Label -----
+    bpmLabel = std::make_unique<juce::Label> ("bpmLabel", "BPM");
+    bpmLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
+    bpmLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    bpmLabel->setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (*bpmLabel);
+
+    //----- BPM Slider (30-300) -----
+    bpmSlider.setRange (30.0, 300.0, 1.0);
+    bpmSlider.setValue (audioProcessor.getBPM());
+    bpmSlider.setSliderStyle (juce::Slider::LinearBar);
+    bpmSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 20);
+    bpmSlider.onValueChange = [this]
+    {
+        audioProcessor.setBPMValue (static_cast<float> (bpmSlider.getValue()));
+        onParameterChange();
+    };
+    bpmSlider.setColour (juce::Slider::thumbColourId,
+                         juce::Colour { 0xFF88AACC });
+    addAndMakeVisible (bpmSlider);
+
+    //----- Chord Density Label -----
+    chordDensityLabel = std::make_unique<juce::Label> ("chordDensityLabel", "Chord Density");
+    chordDensityLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
+    chordDensityLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    chordDensityLabel->setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (*chordDensityLabel);
+
+    //----- Chord Density Slider (0.0-1.0) -----
+    chordDensitySlider.setRange (0.0, 1.0, 0.01);
+    chordDensitySlider.setValue (audioProcessor.getChordDensity());
+    chordDensitySlider.setSliderStyle (juce::Slider::LinearBar);
+    chordDensitySlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 20);
+    chordDensitySlider.onValueChange = [this]
+    {
+        audioProcessor.setChordDensityValue (static_cast<float> (chordDensitySlider.getValue()));
+        onParameterChange();
+    };
+    chordDensitySlider.setColour (juce::Slider::thumbColourId,
+                                   juce::Colour { 0xFFDD8844 });
+    addAndMakeVisible (chordDensitySlider);
+
+    //----- Melody Density Label -----
+    melodyDensityLabel = std::make_unique<juce::Label> ("melodyDensityLabel", "Melody Density");
+    melodyDensityLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
+    melodyDensityLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    melodyDensityLabel->setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (*melodyDensityLabel);
+
+    //----- Melody Density Slider (0.0-1.0) -----
+    melodyDensitySlider.setRange (0.0, 1.0, 0.01);
+    melodyDensitySlider.setValue (audioProcessor.getMelodyDensity());
+    melodyDensitySlider.setSliderStyle (juce::Slider::LinearBar);
+    melodyDensitySlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 20);
+    melodyDensitySlider.onValueChange = [this]
+    {
+        audioProcessor.setMelodyDensityValue (static_cast<float> (melodyDensitySlider.getValue()));
+        onParameterChange();
+    };
+    melodyDensitySlider.setColour (juce::Slider::thumbColourId,
+                                    juce::Colour { 0xFF44CC88 });
+    addAndMakeVisible (melodyDensitySlider);
+
+    //----- Humanize Label -----
+    humanizeLabel = std::make_unique<juce::Label> ("humanizeLabel", "Humanize");
+    humanizeLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
+    humanizeLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    humanizeLabel->setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (*humanizeLabel);
+
+    //----- Humanize Slider (0.0-1.0) -----
+    humanizeSlider.setRange (0.0, 1.0, 0.01);
+    humanizeSlider.setValue (audioProcessor.getHumanize());
+    humanizeSlider.setSliderStyle (juce::Slider::LinearBar);
+    humanizeSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 20);
+    humanizeSlider.onValueChange = [this]
+    {
+        audioProcessor.setHumanizeValue (static_cast<float> (humanizeSlider.getValue()));
+        onParameterChange();
+    };
+    humanizeSlider.setColour (juce::Slider::thumbColourId,
+                               juce::Colour { 0xFFAA88CC });
+    addAndMakeVisible (humanizeSlider);
+
+    //----- Host BPM Label -----
+    hostBPMLabel = std::make_unique<juce::Label> ("hostBPMLabel", "Transport");
+    hostBPMLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
+    hostBPMLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    hostBPMLabel->setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (*hostBPMLabel);
+
+    //----- Host BPM Toggle -----
+    // Use a ButtonAttachment so the toggle state is always synced with the APVTS parameter.
+    hostBPMToggle.setButtonText ("Use Host BPM");
+    hostBPMToggle.setToggleable (true);
+
+    // Bind the toggle to the APVTS parameter so changes from the processor
+    // (e.g. state restoration) are reflected in the UI.
+    new juce::AudioProcessorValueTreeState::ButtonAttachment (
+        *audioProcessor.getAPVTS(), "use_host_bpm", hostBPMToggle);
+
+    // Also set the initial state explicitly.
+    hostBPMToggle.setToggleState (audioProcessor.getUseHostBPM(), juce::dontSendNotification);
+
+    // Click handler: toggling the button will update the parameter via the attachment.
+    hostBPMToggle.onClick = [this]
+    {
+        bool enabled = hostBPMToggle.getToggleState();
+        audioProcessor.setUseHostBPM (enabled);
+        hostBPMToggle.setButtonText (enabled ? "Host BPM: ON" : "Host BPM: OFF");
+        hostBPMToggle.setColour (juce::TextButton::buttonColourId,
+                                enabled ? juce::Colour { 0xFF44AA66 } : juce::Colour { 0xFFAA4444 });
+    };
+    hostBPMToggle.setColour (juce::TextButton::buttonColourId,
+                            juce::Colour { 0xFF44AA66 });
+    hostBPMToggle.setColour (juce::TextButton::textColourOffId,
+                            juce::Colours::white);
+    addAndMakeVisible (hostBPMToggle);
+
+    //----- Generate All Button -----
+    generateButton.setButtonText ("Generate All");
+    generateButton.setToggleable (false);
+    generateButton.onClick = [this]
+    {
+        // Set a fresh time-based seed and regenerate directly.
+        // Do NOT call onParameterChange() — it would overwrite with default seed.
+        audioProcessor.regenerateWithNewSeed();
+        if (pianoRoll)
+        {
+            pianoRoll->repaint();
+        }
+    };
+    generateButton.setColour (juce::TextButton::buttonColourId,
+                             juce::Colour { 0xFFCC8844 });
+    generateButton.setColour (juce::TextButton::textColourOnId,
+                             juce::Colours::white);
+    addAndMakeVisible (generateButton);
+
+    //----- Generate Chords Button -----
+    generateChordsButton.setButtonText ("Generate Chords");
+    generateChordsButton.setToggleable (false);
+    generateChordsButton.onClick = [this]
+    {
+        // Regenerate only the chords; the current melody is kept.
+        audioProcessor.regenerateChordsWithNewSeed();
+        if (pianoRoll)
+        {
+            pianoRoll->repaint();
+        }
+    };
+    // Blue — matches the chord colour in the piano roll.
+    generateChordsButton.setColour (juce::TextButton::buttonColourId,
+                                    juce::Colour { 0xFF4488FF });
+    generateChordsButton.setColour (juce::TextButton::textColourOnId,
+                                    juce::Colours::white);
+    addAndMakeVisible (generateChordsButton);
+
+    //----- Generate Melody Button -----
+    generateMelodyButton.setButtonText ("Generate Melody");
+    generateMelodyButton.setToggleable (false);
+    generateMelodyButton.onClick = [this]
+    {
+        // Regenerate only the melody; the current chords are kept.
+        audioProcessor.regenerateMelodyWithNewSeed();
+        if (pianoRoll)
+        {
+            pianoRoll->repaint();
+        }
+    };
+    // Green — matches the melody colour in the piano roll.
+    generateMelodyButton.setColour (juce::TextButton::buttonColourId,
+                                    juce::Colour { 0xFF44CC88 });
+    generateMelodyButton.setColour (juce::TextButton::textColourOnId,
+                                    juce::Colours::white);
+    addAndMakeVisible (generateMelodyButton);
+}
+
+void ChordGenAudioEditor::onParameterChange()
+{
+    // Trigger regeneration and refresh the piano roll.
+    audioProcessor.regenerate();
+    if (pianoRoll)
+    {
+        pianoRoll->repaint();
+    }
+}
+
+//==============================================================================
+void ChordGenAudioEditor::paint (juce::Graphics& g)
+{
+    // Dark background.
+    g.fillAll (juce::Colour { 0xFF2A2A3A });
+
+    // Title.
+    g.setColour (juce::Colours::white);
+    g.setFont (juce::Font (juce::FontOptions (18.f)).boldened());
+    g.drawText ("Chord & Melody MIDI Generator", 10, 5, 880, 25,
+                juce::Justification::centred);
+
+    // Separator line.
+    g.setColour (juce::Colours::grey);
+    g.drawLine (juce::Line<float> { 0.f, 35.f, 950.f, 35.f }, 1.f);
+}
+
+void ChordGenAudioEditor::resized()
+{
+    // Left panel: controls.
+    int controlY = 40;  // below title + separator
+    int controlX = 10;
+    int controlW = leftPanelWidth - 20;
+    int labelW = 120;
+
+    // Layout each control vertically.
+    auto makeRect = [controlX, controlW] (int y, int h)
+    {
+        return juce::Rectangle<int> (controlX, y, controlW, h);
+    };
+    auto makeLabelRect = [controlX, labelW] (int y, int h)
+    {
+        return juce::Rectangle<int> (controlX, y, labelW, h);
     };
 
-    // Make sure that before the constructor has finished, you've set the
-    // editor's size to whatever you need it to be.
-    setSize (400, 300);
-}
+    int y = controlY;
 
-PluginEditor::~PluginEditor()
-{
-}
+    // Label + control pairs.
+    keyRootLabel->setBounds (makeLabelRect (y, labelHeight));
+    y += labelHeight + gapBetweenControls;
+    keyRootComboBox.setBounds (makeRect (y, controlHeight));
+    y += controlHeight + gapBetweenControls;
 
-void PluginEditor::paint (juce::Graphics& g)
-{
-    // (Our component is opaque, so we must completely fill the background with a solid colour)
-    g.fillAll (getLookAndFeel().findColour (juce::ResizableWindow::backgroundColourId));
+    scaleTypeLabel->setBounds (makeLabelRect (y, labelHeight));
+    y += labelHeight + gapBetweenControls;
+    scaleTypeComboBox.setBounds (makeRect (y, controlHeight));
+    y += controlHeight + gapBetweenControls;
 
-    auto area = getLocalBounds();
-    g.setColour (juce::Colours::white);
-    g.setFont (16.0f);
-    auto helloWorld = juce::String ("Hello from ") + PRODUCT_NAME_WITHOUT_VERSION + " v" VERSION + " running in " + CMAKE_BUILD_TYPE;
-    g.drawText (helloWorld, area.removeFromTop (150), juce::Justification::centred, false);
-}
+    barLengthLabel->setBounds (makeLabelRect (y, labelHeight));
+    y += labelHeight + gapBetweenControls;
+    barLengthComboBox.setBounds (makeRect (y, controlHeight));
+    y += controlHeight + gapBetweenControls;
 
-void PluginEditor::resized()
-{
-    // layout the positions of your child components here
-    auto area = getLocalBounds();
-    area.removeFromBottom(50);
-    inspectButton.setBounds (getLocalBounds().withSizeKeepingCentre(100, 50));
+    bpmLabel->setBounds (makeLabelRect (y, labelHeight));
+    y += labelHeight + gapBetweenControls;
+    bpmSlider.setBounds (makeRect (y, controlHeight));
+    y += controlHeight + gapBetweenControls;
+
+    chordDensityLabel->setBounds (makeLabelRect (y, labelHeight));
+    y += labelHeight + gapBetweenControls;
+    chordDensitySlider.setBounds (makeRect (y, controlHeight));
+    y += controlHeight + gapBetweenControls;
+
+    melodyDensityLabel->setBounds (makeLabelRect (y, labelHeight));
+    y += labelHeight + gapBetweenControls;
+    melodyDensitySlider.setBounds (makeRect (y, controlHeight));
+    y += controlHeight + gapBetweenControls;
+
+    humanizeLabel->setBounds (makeLabelRect (y, labelHeight));
+    y += labelHeight + gapBetweenControls;
+    humanizeSlider.setBounds (makeRect (y, controlHeight));
+    y += controlHeight + gapBetweenControls;
+
+    // Host BPM label + toggle row.
+    hostBPMLabel->setBounds (makeLabelRect (y, labelHeight));
+    y += labelHeight + gapBetweenControls;
+    hostBPMToggle.setBounds (makeRect (y, 28));
+    y += 28 + 8;
+
+    // Generate buttons (full width of left panel).
+    generateButton.setBounds (makeRect (y, 32));
+    y += 32 + gapBetweenControls;
+    generateChordsButton.setBounds (makeRect (y, 28));
+    y += 28 + gapBetweenControls;
+    generateMelodyButton.setBounds (makeRect (y, 28));
+    y += 28 + 6;
+
+    // Piano roll: right side, taking remaining space.
+    if (pianoRoll)
+    {
+        int pianoRollX = leftPanelWidth + 5;
+        int pianoRollW = getWidth() - leftPanelWidth - 15;
+        int pianoRollH = getHeight() - 40;
+        pianoRoll->setBounds (pianoRollX, 35, pianoRollW, pianoRollH);
+    }
 }

@@ -7,7 +7,7 @@
  *
  * Example usage (screenshots the plugin)
  *
-  runWithinPluginEditor ([&] (PluginProcessor& plugin) {
+  runWithinPluginEditor ([&] (ChordGenAudioProcessor& plugin) {
     auto snapshot = plugin.getActiveEditor()->createComponentSnapshot (plugin.getActiveEditor()->getLocalBounds(), true, 2.0f);
     auto file = juce::File::getSpecialLocation (juce::File::SpecialLocationType::userDocumentsDirectory).getChildFile ("snapshot.jpeg");
     file.deleteFile();
@@ -19,10 +19,10 @@
    });
 
  */
-[[maybe_unused]] static void runWithinPluginEditor (const std::function<void (PluginProcessor& plugin)>& testCode)
+[[maybe_unused]] static void runWithinPluginEditor (const std::function<void (ChordGenAudioProcessor& plugin)>& testCode)
 {
-    PluginProcessor plugin;
-    const auto editor = plugin.createEditorIfNeeded();
+    ChordGenAudioProcessor plugin;
+    const auto editor = plugin.createEditorAndMakeActive();
 
     testCode (plugin);
 
