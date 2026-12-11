@@ -132,10 +132,27 @@ jobs:
           # verified via the standalone app and local tests instead.
           ${{ matrix.pluginval-binary }} --strictness-level 10 --verbose --skip-gui-tests --validate "${{ env.VST3_PATH }}"
 
+      # Code signing is optional: the signing steps below skip themselves when
+      # the repo has no signing secrets configured, and enable automatically
+      # once the secrets are added. Without them, CI artifacts ship unsigned.
+      - name: Check signing availability
+        id: signing
+        env:
+          DEV_ID_APP_CERT: ${{ secrets.DEV_ID_APP_CERT }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ] && [ -n "$DEV_ID_APP_CERT" ]; then
+            echo "enabled=true" >> $GITHUB_OUTPUT
+          elif [ "${{ runner.os }}" = "Windows" ] && [ -n "$AZURE_CLIENT_SECRET" ]; then
+            echo "enabled=true" >> $GITHUB_OUTPUT
+          else
+            echo "enabled=false" >> $GITHUB_OUTPUT
+          fi
+
       - name: Import Certificates (macOS)
         uses: sudara/basic-macos-keychain-action@v1
         id: keychain
-        if: ${{ runner.os == 'macOS'}}
+        if: ${{ runner.os == 'macOS' && steps.signing.outputs.enabled == 'true' }}
         with:
           dev-id-app-cert: ${{ secrets.DEV_ID_APP_CERT }}
           dev-id-app-password: ${{ secrets.DEV_ID_APP_PASSWORD }}
@@ -143,7 +160,7 @@ jobs:
           dev-id-installer-password: ${{ secrets.DEV_ID_INSTALLER_PASSWORD }}
 
       - name: Codesign (macOS)
-        if: ${{ runner.os == 'macOS' }}
+        if: ${{ runner.os == 'macOS' && steps.signing.outputs.enabled == 'true' }}
         timeout-minutes: 5
         run: |
           # Each plugin must be code signed
@@ -172,7 +189,7 @@ jobs:
           SetFile -a C "${{ env.CLAP_PATH }}"
 
       - name: pkgbuild, Productbuild and Notarize
-        if: ${{ runner.os == 'macOS' }}
+        if: ${{ runner.os == 'macOS' && steps.signing.outputs.enabled == 'true' }}
         timeout-minutes: 5
         run: |
           pkgbuild --identifier "${{ env.BUNDLE_ID }}.au.pkg" --version $VERSION --component "${{ env.AU_PATH }}" --install-location "/Library/Audio/Plug-Ins/Components"  "packaging/${{ env.PRODUCT_NAME }}.au.pkg"
@@ -203,7 +220,7 @@ jobs:
           mv "packaging/Output/${{ env.ARTIFACT_NAME }}.exe" "${{ env.ARTIFACTS_PATH }}/"
 
       - name: Codesign with Azure Trusted Signing
-        if: ${{ runner.os == 'Windows' }}
+        if: ${{ runner.os == 'Windows' && steps.signing.outputs.enabled == 'true' }}
         uses: azure/artifact-signing-action@v2
         with:
           # The Azure Active Directory tenant (directory) ID.
@@ -243,7 +260,7 @@ jobs:
           path: "${{ env.ARTIFACTS_PATH }}/${{ env.ARTIFACT_NAME }}.zip"
 
       - name: Upload pkg (macOS)
-        if: ${{ runner.os == 'macOS' }}
+        if: ${{ runner.os == 'macOS' && steps.signing.outputs.enabled == 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT_NAME }}.pkg
