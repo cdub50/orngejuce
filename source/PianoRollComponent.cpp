@@ -392,7 +392,8 @@ void PianoRollComponent::drawPlaybackCursor (juce::Graphics& g)
         // Label.
         g.setColour (cursorColour);
         g.setFont (9.f);
-        g.drawText ("▶", cursorX - 8, 42, 16, 16,
+        // UTF-8 escape: \xE2\x96\xB6 = U+25B6 (black right-pointing triangle).
+        g.drawText (juce::String::fromUTF8 ("\xE2\x96\xB6"), cursorX - 8, 42, 16, 16,
                    juce::Justification::centred);
     }
 }

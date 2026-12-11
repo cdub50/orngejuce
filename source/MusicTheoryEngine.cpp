@@ -91,8 +91,11 @@ juce::String MusicTheoryEngine::getRomanNumeral (int degree, ScaleType scale) no
     // Roman numeral names for diatonic harmony
     // Major: I ii iii IV V vi vii°
     // Minor: i ii° III IV V iv° VI
-    static const char* majorNumerals[]  = { "I", "ii", "iii", "IV", "V", "vi", "vii°" };
-    static const char* minorNumerals[]  = { "i", "ii°", "III", "IV", "V", "iv°", "VI" };
+    // UTF-8 escapes: \xc2\xb0 = U+00B0 (degree sign). Kept as byte escapes so the
+    // source stays pure ASCII; decode with String::fromUTF8 (the plain char* ctor
+    // asserts on non-ASCII in Debug).
+    static const char* majorNumerals[]  = { "I", "ii", "iii", "IV", "V", "vi", "vii\xc2\xb0" };
+    static const char* minorNumerals[]  = { "i", "ii\xc2\xb0", "III", "IV", "V", "iv\xc2\xb0", "VI" };
     static const char* chromaNumerals[] = { "1", "b2", "2", "#2/b3", "b3", "3", "#4/b5",
                                             "b6", "6", "#6/b7", "7", "b7" };
     
@@ -107,11 +110,11 @@ juce::String MusicTheoryEngine::getRomanNumeral (int degree, ScaleType scale) no
     
     if (scale == ScaleType::Major)
     {
-        return juce::String (majorNumerals[static_cast<size_t> (clampedDegree)]);
+        return juce::String::fromUTF8 (majorNumerals[static_cast<size_t> (clampedDegree)]);
     }
     
     // Minor scale
-    return juce::String (minorNumerals[static_cast<size_t> (clampedDegree)]);
+    return juce::String::fromUTF8 (minorNumerals[static_cast<size_t> (clampedDegree)]);
 }
 
 std::vector<int> MusicTheoryEngine::getFunctionalHarmonySequence (ScaleType scale) noexcept

@@ -13,9 +13,10 @@ ChordGenAudioEditor::ChordGenAudioEditor (ChordGenAudioProcessor& proc)
     pianoRoll = std::make_unique<PianoRollComponent> (audioProcessor);
     addAndMakeVisible (*pianoRoll);
 
-    // Set initial sizes (min height keeps all left-panel controls visible).
-    setSize (950, 700);
-    setResizeLimits (700, 640, 1600, 1200);
+    // Set initial sizes (min height keeps all left-panel controls visible;
+    // grown by one control row for the chord-size selector).
+    setSize (950, 758);
+    setResizeLimits (700, 700, 1600, 1200);
 }
 
 ChordGenAudioEditor::~ChordGenAudioEditor ()
@@ -93,6 +94,29 @@ void ChordGenAudioEditor::setupControls()
         }
     };
     addAndMakeVisible (barLengthComboBox);
+
+    //----- Chord Size Label -----
+    chordSizeLabel = std::make_unique<juce::Label> ("chordSizeLabel", "Chord Size");
+    chordSizeLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
+    chordSizeLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    chordSizeLabel->setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (*chordSizeLabel);
+
+    //----- Chord Size ComboBox (3/4/5 notes per chord) -----
+    chordSizeComboBox.addItemList (ChordGenAudioProcessor::chordSizeNames, 1);
+    chordSizeComboBox.setEditableText (false);
+    chordSizeComboBox.setTextWhenNothingSelected ("Select Chord Size");
+    chordSizeComboBox.setSelectedId (audioProcessor.getChordSizeIndex() + 1);
+    chordSizeComboBox.onChange = [this]
+    {
+        int idx = chordSizeComboBox.getSelectedId() - 1;
+        if (idx >= 0 && idx <= 2)
+        {
+            audioProcessor.setChordSizeValue (static_cast<float> (idx) / 2.f);
+            onParameterChange();
+        }
+    };
+    addAndMakeVisible (chordSizeComboBox);
 
     //----- BPM Label -----
     bpmLabel = std::make_unique<juce::Label> ("bpmLabel", "BPM");
@@ -332,6 +356,11 @@ void ChordGenAudioEditor::resized()
     barLengthLabel->setBounds (makeLabelRect (y, labelHeight));
     y += labelHeight + gapBetweenControls;
     barLengthComboBox.setBounds (makeRect (y, controlHeight));
+    y += controlHeight + gapBetweenControls;
+
+    chordSizeLabel->setBounds (makeLabelRect (y, labelHeight));
+    y += labelHeight + gapBetweenControls;
+    chordSizeComboBox.setBounds (makeRect (y, controlHeight));
     y += controlHeight + gapBetweenControls;
 
     bpmLabel->setBounds (makeLabelRect (y, labelHeight));

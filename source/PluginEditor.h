@@ -19,7 +19,7 @@
 /**
     ChordGenAudioEditor — The user interface for the ChordGen MIDI effect plugin.
     Contains:
-      - ComboBoxes for key root, scale type, and bar length selection.
+      - ComboBoxes for key root, scale type, bar length, and chord voicing.
       - Sliders for BPM, chord density, melody density, and humanize.
       - Toggle button for host BPM enable/disable.
       - Generate All / Generate Chords / Generate Melody buttons.
@@ -49,6 +49,9 @@ private:
     // Bar length selector (4, 8, 16, 32).
     juce::ComboBox barLengthComboBox;
 
+    // Chord voicing selector (3, 4 or 5 notes per chord).
+    juce::ComboBox chordSizeComboBox;
+
     // BPM slider (30-300).
     juce::Slider bpmSlider;
 
@@ -77,6 +80,7 @@ private:
     std::unique_ptr<juce::Label> keyRootLabel;
     std::unique_ptr<juce::Label> scaleTypeLabel;
     std::unique_ptr<juce::Label> barLengthLabel;
+    std::unique_ptr<juce::Label> chordSizeLabel;
     std::unique_ptr<juce::Label> bpmLabel;
     std::unique_ptr<juce::Label> chordDensityLabel;
     std::unique_ptr<juce::Label> melodyDensityLabel;

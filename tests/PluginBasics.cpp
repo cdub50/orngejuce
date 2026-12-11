@@ -23,7 +23,7 @@ TEST_CASE ("Plugin instance", "[instance]")
         CHECK (testPlugin.hasEditor());
     }
 
-    SECTION ("stereo buses")
+    SECTION ("buses layout supported")
     {
         auto layouts = testPlugin.getBusesLayout();
         CHECK (testPlugin.isBusesLayoutSupported (layouts));
@@ -165,6 +165,47 @@ TEST_CASE ("density controls chords per bar", "[generation]")
         maxNotesMax = std::max (maxNotesMax, c.numNotes);
     CHECK (maxNotesMax == 12);  // Four triads per bar
     CHECK (maxNotesMax >= maxNotesMin);  // Higher density should produce more notes
+}
+
+TEST_CASE ("chord size controls notes per chord", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+
+    // Maximum density → 4 chords per bar; chord size index 0-2 → 3/4/5 notes.
+    plugin.setCachedDensityChords (1.0f);
+
+    plugin.setCachedChordSize (0);  // 3 notes (triad)
+    plugin.regenerate();
+    auto dataTriad = plugin.generatePublic();
+    int maxNotesTriad = 0;
+    for (const auto& c : dataTriad->chords)
+        maxNotesTriad = std::max (maxNotesTriad, c.numNotes);
+    CHECK (maxNotesTriad == 12);  // Four triads per bar
+
+    plugin.setCachedChordSize (1);  // 4 notes (7th chords)
+    plugin.regenerate();
+    auto data7th = plugin.generatePublic();
+    int maxNotes7th = 0;
+    for (const auto& c : data7th->chords)
+        maxNotes7th = std::max (maxNotes7th, c.numNotes);
+    CHECK (maxNotes7th == 16);  // Four 7th chords per bar
+
+    plugin.setCachedChordSize (2);  // 5 notes (9th chords)
+    plugin.regenerate();
+    auto data9th = plugin.generatePublic();
+    int maxNotes9th = 0;
+    for (const auto& c : data9th->chords)
+        maxNotes9th = std::max (maxNotes9th, c.numNotes);
+    CHECK (maxNotes9th == 20);  // Four 9th chords per bar
+    CHECK (maxNotes9th > maxNotes7th);
+    CHECK (maxNotes7th > maxNotesTriad);
+
+    // The APVTS parameter exists and round-trips through the setter.
+    CHECK (plugin.getParamChordSize() != nullptr);
+    plugin.setChordSizeValue (1.0f);
+    CHECK (plugin.getChordSizeIndex() == 2);
+    plugin.setChordSizeValue (0.f);
+    CHECK (plugin.getChordSizeIndex() == 0);
 }
 
 namespace

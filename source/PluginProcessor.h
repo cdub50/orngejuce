@@ -90,7 +90,7 @@ public:
         struct ChordBlock
         {
             int barIndex{};
-            std::array<int, 24> pitches{};  // unused entries are -1 (4 triads × 3 notes)
+            std::array<int, 24> pitches{};  // unused entries are -1 (up to 4 chords × 5 notes)
             int numNotes{};
         };
 
@@ -183,6 +183,7 @@ public:
     juce::AudioProcessorParameter* getParamKeyRoot()     const { return keyRootParam; }
     juce::AudioProcessorParameter* getParamScaleType()   const { return scaleTypeParam; }
     juce::AudioProcessorParameter* getParamBarLength()   const { return barLengthParam; }
+    juce::AudioProcessorParameter* getParamChordSize()   const { return chordSizeParam; }
     juce::AudioProcessorParameter* getParamChordDensity()const { return chordDensityParam; }
     juce::AudioProcessorParameter* getParamMelodyDensity()const { return melodyDensityParam; }
     juce::AudioProcessorParameter* getParamHumanize()    const { return humanizeParam; }
@@ -207,6 +208,12 @@ public:
     static inline const juce::StringArray barLengthNames
     {
         "4 Bars", "8 Bars", "16 Bars", "32 Bars"
+    };
+
+    /** Chord voicing (notes per chord) names. */
+    static inline const juce::StringArray chordSizeNames
+    {
+        "3 Notes", "4 Notes", "5 Notes"
     };
 
     //----- Public accessors for Editor -----
@@ -236,6 +243,14 @@ public:
         cachedBarLength = static_cast<int> (std::round (val * 3.f));
         barLengthParam->setValueNotifyingHost (val);
     }
+
+    /** Chord voicing index: 0 = 3 notes (triad), 1 = 4 notes (7th), 2 = 5 notes (9th). */
+    int  getChordSizeIndex()   const { float n = chordSizeParam->getValue(); return static_cast<int> (std::round (n * 2.f)); }
+    void setChordSizeValue (float val)
+    {
+        cachedChordSize = static_cast<int> (std::round (val * 2.f));
+        chordSizeParam->setValueNotifyingHost (val);
+    }
     
     float getChordDensity()  const { return chordDensityParam->getValue(); }
     void setChordDensityValue (float val) { chordDensityParam->setValueNotifyingHost (val); }
@@ -252,6 +267,7 @@ public:
 
     //----- Cached setter methods for tests (bypass async message queue) -----
     void setCachedBarLength    (int val) { cachedBarLength = val; }
+    void setCachedChordSize    (int val) { cachedChordSize = val; }
     void setCachedDensityChords(float val) { cachedChordDensity = val; }
     void setCachedDensityMelody(float val) { cachedMelodyDensity = val; }
     void setCachedKeyRoot      (int val) { cachedKeyRoot = val; }
@@ -266,6 +282,7 @@ private:
     juce::AudioProcessorParameter*  keyRootParam     = nullptr;
     juce::AudioProcessorParameter*  scaleTypeParam   = nullptr;
     juce::AudioProcessorParameter*  barLengthParam   = nullptr;
+    juce::AudioProcessorParameter*  chordSizeParam   = nullptr;
     juce::AudioProcessorParameter*  chordDensityParam= nullptr;
     juce::AudioProcessorParameter*  melodyDensityParam= nullptr;
     juce::AudioProcessorParameter*  humanizeParam    = nullptr;
@@ -293,6 +310,7 @@ private:
     int    cachedKeyRoot     { 0 };   // 0-11
     int    cachedScaleType   { 0 };   // 0-2 (Major, Minor, Chromatic)
     int    cachedBarLength   { 0 };   // 0-3 (4, 8, 16, 32)
+    int    cachedChordSize   { 0 };   // 0-2 (3, 4, 5 notes per chord)
     float  cachedChordDensity{ 0.5f }; // 0.0-1.0
     float  cachedMelodyDensity{ 0.5f }; // 0.0-1.0
     float  cachedHumanize    { 0.0f }; // 0.0-1.0

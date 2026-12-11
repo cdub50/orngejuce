@@ -32,20 +32,26 @@ public:
 
     /**
         Generate chord blocks for the entire loop.
+
+        @param chordSize  Notes per chord: 3 = triad, 4 = 7th chord, 5 = 9th chord.
     */
     static juce::Array<ChordBlock> generate (const PatternSyncEngine& syncEngine,
                                              int rootMidi,
                                              MusicTheoryEngine::ScaleType scale,
                                              float density,
+                                             int chordSize,
                                              juce::Random& rng) noexcept;
 
     /**
         Generate a single chord block for one bar.
+
+        @param chordSize  Notes per chord: 3 = triad, 4 = 7th chord, 5 = 9th chord.
     */
     static ChordBlock generateSingleBar (int barIndex, int totalBars,
                                          int rootMidi,
                                          MusicTheoryEngine::ScaleType scale,
                                          float density,
+                                         int chordSize,
                                          juce::Random& rng) noexcept;
 
     /**

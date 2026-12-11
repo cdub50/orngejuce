@@ -4,9 +4,12 @@
 
 //==============================================================================
 ChordGenAudioProcessor::ChordGenAudioProcessor ()
-    : AudioProcessor (AudioProcessor::BusesProperties()
-                              .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
-                              .withOutput ("Output", juce::AudioChannelSet::stereo())),
+    // MIDI effect: no audio buses. In JUCE 8, BusesProperties only describes
+    // audio buses; MIDI I/O is declared via the JucePlugin_WantsMidiInput /
+    // JucePlugin_ProducesMidiOutput macros (set from NEEDS_MIDI_INPUT /
+    // NEEDS_MIDI_OUTPUT in CMakeLists.txt) and the VST3 wrapper creates the
+    // MIDI event buses from those macros.
+    : AudioProcessor (AudioProcessor::BusesProperties()),
       lastGeneratedData (std::make_shared<GeneratedData>())
 {
     // Create APVTS with all parameters (JUCE 8 API).
@@ -46,6 +49,12 @@ ChordGenAudioProcessor::ChordGenAudioProcessor ()
                   juce::NormalisableRange<float> (0.f, 1.f, 0.333f),
                   0.f),
 
+             // chord_size: Choice 3/4/5 notes per chord (0-2), default triad (0).
+             std::make_unique<Parameter>
+                 (juce::ParameterID { "chord_size", 1 }, "Chord Size",
+                  juce::NormalisableRange<float> (0.f, 1.f, 0.5f),
+                  0.f),
+
              // chord_density: Float 0.0-1.0, default 0.5.
              std::make_unique<Parameter>
                  (juce::ParameterID { "chord_density", 1 }, "Chord Density",
@@ -71,6 +80,7 @@ ChordGenAudioProcessor::ChordGenAudioProcessor ()
     keyRootParam      = apvts->getParameter ("key_root");
     scaleTypeParam    = apvts->getParameter ("scale_type");
     barLengthParam    = apvts->getParameter ("bar_length");
+    chordSizeParam    = apvts->getParameter ("chord_size");
     chordDensityParam = apvts->getParameter ("chord_density");
     melodyDensityParam= apvts->getParameter ("melody_density");
     humanizeParam     = apvts->getParameter ("humanize");
@@ -80,6 +90,7 @@ ChordGenAudioProcessor::ChordGenAudioProcessor ()
     cachedKeyRoot     = 0;
     cachedScaleType   = 0;
     cachedBarLength   = 0;
+    cachedChordSize   = 0;
     cachedChordDensity= 0.5f;
     cachedMelodyDensity= 0.5f;
     cachedHumanize    = 0.0f;
@@ -90,6 +101,7 @@ ChordGenAudioProcessor::ChordGenAudioProcessor ()
     apvts->addParameterListener ("key_root",      this);
     apvts->addParameterListener ("scale_type",    this);
     apvts->addParameterListener ("bar_length",    this);
+    apvts->addParameterListener ("chord_size",    this);
     apvts->addParameterListener ("chord_density", this);
     apvts->addParameterListener ("melody_density",this);
     apvts->addParameterListener ("humanize",      this);
@@ -229,6 +241,7 @@ void ChordGenAudioProcessor::setStateInformation (const void* data, int sizeInBy
         keyRootParam      = apvts->getParameter ("key_root");
         scaleTypeParam    = apvts->getParameter ("scale_type");
         barLengthParam    = apvts->getParameter ("bar_length");
+        chordSizeParam    = apvts->getParameter ("chord_size");
         chordDensityParam = apvts->getParameter ("chord_density");
         melodyDensityParam= apvts->getParameter ("melody_density");
         humanizeParam     = apvts->getParameter ("humanize");
@@ -359,6 +372,10 @@ void ChordGenAudioProcessor::parameterChanged (const juce::String& parameterID, 
         syncEngine_.setBarLength (bl);
         syncEngine_.reset();
     }
+    else if (parameterID == "chord_size")
+    {
+        cachedChordSize = static_cast<int> (std::round (normalizedValue * 2.f));
+    }
     else if (parameterID == "chord_density")
     {
         cachedChordDensity = chordDensityParam->getValue();
@@ -404,8 +421,10 @@ ChordGenAudioProcessor::generateChords (juce::Random& rng)
     syncEngine_.setBPM (syncEngine_.getEffectiveBPM());
 
     //----- Generate chords using ChordGenerator -----
+    // Voicing: cachedChordSize is an index 0-2 → 3, 4 or 5 notes per chord.
     auto chordBlocks = ChordGenerator::generate (
-        syncEngine_, rootMidi, scale, cachedChordDensity, rng);
+        syncEngine_, rootMidi, scale, cachedChordDensity,
+        3 + cachedChordSize, rng);
 
     std::vector<GeneratedData::ChordBlock> chords;
     chords.reserve (static_cast<std::size_t> (chordBlocks.size()));
