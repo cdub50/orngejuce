@@ -14,9 +14,9 @@ ChordGenAudioEditor::ChordGenAudioEditor (ChordGenAudioProcessor& proc)
     addAndMakeVisible (*pianoRoll);
 
     // Set initial sizes (min height keeps all left-panel controls visible;
-    // grown by one control row for the chord-size selector).
-    setSize (950, 758);
-    setResizeLimits (700, 700, 1600, 1200);
+    // grown for the chord-size selector and export-MIDI button row).
+    setSize (950, 792);
+    setResizeLimits (700, 740, 1600, 1200);
 }
 
 ChordGenAudioEditor::~ChordGenAudioEditor ()
@@ -293,6 +293,51 @@ void ChordGenAudioEditor::setupControls()
     generateMelodyButton.setColour (juce::TextButton::textColourOnId,
                                     juce::Colours::white);
     addAndMakeVisible (generateMelodyButton);
+
+    //----- Export MIDI Button -----
+    exportMidiButton.setButtonText ("Export MIDI");
+    exportMidiButton.setToggleable (false);
+    exportMidiButton.onClick = [this]
+    {
+        if (! exportMidiButton.isEnabled())
+            return;  // a save dialog is already open
+
+        // Clear any previous feedback while the dialog is open.
+        exportMidiButton.setButtonText ("Export MIDI");
+        exportMidiButton.setEnabled (false);
+
+        auto flags = juce::FileBrowserComponent::saveMode
+                   | juce::FileBrowserComponent::warnAboutOverwriting;
+
+        auto* chooser = new juce::FileChooser ("Choose where to save the MIDI file",
+                                              juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                              "*.mid");
+
+        chooser->launchAsync (flags, [this, chooser] (const juce::FileChooser& fc)
+        {
+            auto file = fc.getResult();
+
+            // Delete the chooser on the next message-loop turn: destroying it
+            // synchronously inside its own callback would run code on a
+            // deleted object.
+            juce::MessageManager::callAsync ([chooser] { delete chooser; });
+
+            exportMidiButton.setEnabled (true);
+            exportMidiButton.setButtonText ("Export MIDI");
+
+            if (file == juce::File())
+                return;  // the user cancelled
+
+            bool ok = audioProcessor.exportMidiToFile (file);
+            exportMidiButton.setButtonText (ok ? "Exported!" : "Export failed");
+        });
+    };
+    // Purple — distinct from the generate buttons.
+    exportMidiButton.setColour (juce::TextButton::buttonColourId,
+                                 juce::Colour { 0xFF8866CC });
+    exportMidiButton.setColour (juce::TextButton::textColourOnId,
+                                 juce::Colours::white);
+    addAndMakeVisible (exportMidiButton);
 }
 
 void ChordGenAudioEditor::onParameterChange()
@@ -395,7 +440,9 @@ void ChordGenAudioEditor::resized()
     generateChordsButton.setBounds (makeRect (y, 28));
     y += 28 + gapBetweenControls;
     generateMelodyButton.setBounds (makeRect (y, 28));
-    y += 28 + 6;
+    y += 28 + gapBetweenControls;
+    exportMidiButton.setBounds (makeRect (y, 28));
+    y += 28 + gapBetweenControls;
 
     // Piano roll: right side, taking remaining space.
     if (pianoRoll)

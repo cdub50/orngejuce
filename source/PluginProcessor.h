@@ -191,6 +191,11 @@ public:
     /** Generate data (public for testing). */
     std::shared_ptr<GeneratedData> generatePublic() { return generate(0); }
 
+    /** Export the currently generated chords + melody as a two-track MIDI file
+        (track 1: chords, track 2: melody, with tempo + time-signature meta).
+        Returns true on success. */
+    bool exportMidiToFile (const juce::File& destination) const;
+
     //----- Public static data for Editor -----
     /** Root note names for display. */
     static inline const juce::StringArray rootNoteNames
@@ -220,8 +225,11 @@ public:
     bool getUseHostBPM()  const { float n = useHostBPMParam->getValue(); return static_cast<bool> (std::round (n)); }
     void setUseHostBPM (bool val) { useHostBPMParam->setValueNotifyingHost (static_cast<float> (val)); }
     
-    float getBPM() const { return static_cast<juce::RangedAudioParameter*> (bpmParam)->getValue(); }
-    void setBPMValue (float val) { bpmParam->setValueNotifyingHost (val); }
+    // AudioProcessorParameter::getValue()/setValueNotifyingHost() operate on the
+    // normalised 0-1 domain (JUCE contract: "host will expect the value returned
+    // to be between 0 and 1.0"), so convert to/from the actual 30-300 BPM range.
+    float getBPM() const { return bpmRange.convertFrom0to1 (bpmParam->getValue()); }
+    void setBPMValue (float val) { bpmParam->setValueNotifyingHost (bpmRange.convertTo0to1 (val)); }
     
     int  getKeyRootIndex()    const { float n = keyRootParam->getValue(); return static_cast<int> (std::round (n * 11.f)); }
     void setKeyRootValue (float val)
@@ -279,6 +287,7 @@ private:
     // Parameter handles (raw pointers from APVTS — JUCE 8 API)
     juce::AudioProcessorParameter*  useHostBPMParam  = nullptr;
     juce::AudioProcessorParameter*  bpmParam         = nullptr;
+    juce::NormalisableRange<float>  bpmRange         { 30.f, 300.f, 1.f };
     juce::AudioProcessorParameter*  keyRootParam     = nullptr;
     juce::AudioProcessorParameter*  scaleTypeParam   = nullptr;
     juce::AudioProcessorParameter*  barLengthParam   = nullptr;

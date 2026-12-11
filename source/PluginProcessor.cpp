@@ -28,7 +28,7 @@ ChordGenAudioProcessor::ChordGenAudioProcessor ()
              // bpm: Float 30-300, default 120.
              std::make_unique<Parameter>
                  (juce::ParameterID { "bpm", 1 }, "BPM",
-                  juce::NormalisableRange<float> (30.f, 300.f, 1.f),
+                  bpmRange,
                   120.f),
 
              // key_root: Choice C-B (0-11), default C (0).
@@ -117,10 +117,15 @@ ChordGenAudioProcessor::~ChordGenAudioProcessor ()
 }
 
 //==============================================================================
-void ChordGenAudioProcessor::prepareToPlay (double, int)
+void ChordGenAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    // Record the rate/block details so getSampleRate() works (the host wrapper
+    // normally does this, but doing it here keeps the processor correct even
+    // when driven directly, e.g. from unit tests).
+    setRateAndBufferSizeDetails (sampleRate, samplesPerBlock);
+
     // Sync the PatternSyncEngine with current parameter values.
-    syncEngine_.setBPM (static_cast<juce::RangedAudioParameter*> (bpmParam)->getValue());
+    syncEngine_.setBPM (getBPM());
     syncEngine_.setUseHostBPM (getUseHostBPM());
 
     int barLengthIdx = static_cast<int> (std::round (barLengthParam->getValue() * 3.f));
@@ -247,7 +252,7 @@ void ChordGenAudioProcessor::setStateInformation (const void* data, int sizeInBy
         humanizeParam     = apvts->getParameter ("humanize");
 
         // Sync the PatternSyncEngine with restored parameters.
-        syncEngine_.setBPM (static_cast<juce::RangedAudioParameter*> (bpmParam)->getValue());
+        syncEngine_.setBPM (getBPM());
         syncEngine_.setUseHostBPM (getUseHostBPM());
 
         int barLengthIdx = static_cast<int> (std::round (barLengthParam->getValue() * 3.f));
@@ -345,8 +350,7 @@ void ChordGenAudioProcessor::parameterChanged (const juce::String& parameterID, 
     }
     else if (parameterID == "bpm")
     {
-        float bpmVal = static_cast<juce::RangedAudioParameter*> (bpmParam)->getValue();
-        syncEngine_.setBPM (bpmVal);
+        syncEngine_.setBPM (getBPM());
     }
     else if (parameterID == "key_root")
     {
@@ -490,9 +494,18 @@ void ChordGenAudioProcessor::addGeneratedMidiToBuffer (
     // Get humanize value for timing randomization.
     float humanize = cachedHumanize;
 
-    // Process chord notes (Note On → Note Off pairs).
+    int beatsPerBar = syncEngine_.getTimeSignatureNumerator();
+    if (beatsPerBar <= 0) beatsPerBar = 4;
+
+    // Process chord notes (Note On → Note Off pairs). Each chord block owns
+    // its bar: notes sound for the whole bar, matching the piano-roll display
+    // (previously every chord note was scheduled at sample 0, so the chord
+    // "loop" never actually looped in the audio output).
     for (const auto& chord : data.chords)
     {
+        double barStartSample = static_cast<double> (chord.barIndex) * beatsPerBar * samplesPerQuarter;
+        double barEndSample = barStartSample + beatsPerBar * samplesPerQuarter;
+
         for (int i = 0; i < chord.numNotes; ++i)
         {
             int pitch = chord.pitches[static_cast<size_t> (i)];
@@ -508,14 +521,14 @@ void ChordGenAudioProcessor::addGeneratedMidiToBuffer (
                 sampleOffset = rng.nextInt (juce::Range<int> (-maxInt, maxInt));
             }
 
-            // Note On at calculated sample offset.
-            int noteOnSample = sampleOffset;
+            // Note On at the bar start (plus humanize offset).
+            int noteOnSample = static_cast<int> (barStartSample) + sampleOffset;
             outputBuffer.addEvent (juce::MidiMessage::noteOn (1, static_cast<unsigned char> (pitch),
                                                              static_cast<unsigned char> (100)),
                                           noteOnSample);
 
-            // Note Off one quarter note later (default duration).
-            int noteOffSample = static_cast<int> (samplesPerQuarter) + sampleOffset;
+            // Note Off at the bar end (chord sustains for the whole bar).
+            int noteOffSample = static_cast<int> (barEndSample) + sampleOffset;
             outputBuffer.addEvent (juce::MidiMessage::noteOff (1, static_cast<unsigned char> (pitch),
                                                               static_cast<unsigned char> (100)),
                                    noteOffSample);
@@ -550,4 +563,68 @@ void ChordGenAudioProcessor::addGeneratedMidiToBuffer (
                                                           static_cast<unsigned char> (80)),
                                noteOffSample);
     }
+}
+
+//==============================================================================
+bool ChordGenAudioProcessor::exportMidiToFile (const juce::File& destination) const
+{
+    auto data = getGeneratedData();
+    if (data == nullptr)
+        return false;
+
+    constexpr int ticksPerQuarterNote = 480;
+
+    juce::MidiFile midiFile;
+    midiFile.setTicksPerQuarterNote (ticksPerQuarterNote);
+
+    float bpm = syncEngine_.getEffectiveBPM();
+    if (bpm <= 0.f) bpm = 120.f;
+    int microsecondsPerQuarterNote = static_cast<int> (std::round (60000000.0 / static_cast<double> (bpm)));
+
+    int beatsPerBar = syncEngine_.getTimeSignatureNumerator();
+    if (beatsPerBar <= 0) beatsPerBar = 4;
+
+    //----- Track 1: chords (tempo + time-signature meta, one bar per block) -----
+    juce::MidiMessageSequence chordTrack;
+    chordTrack.addEvent (juce::MidiMessage::tempoMetaEvent (microsecondsPerQuarterNote), 0.0);
+    chordTrack.addEvent (juce::MidiMessage::timeSignatureMetaEvent (beatsPerBar, 4), 0.0);
+
+    for (const auto& chord : data->chords)
+    {
+        double barStart = static_cast<double> (chord.barIndex) * beatsPerBar * ticksPerQuarterNote;
+        double barEnd = barStart + beatsPerBar * ticksPerQuarterNote;
+
+        for (int i = 0; i < chord.numNotes; ++i)
+        {
+            int pitch = chord.pitches[static_cast<size_t> (i)];
+            if (pitch < 0 || pitch >= 128) continue;
+
+            chordTrack.addEvent (juce::MidiMessage::noteOn (1, pitch, static_cast<unsigned char> (100)), barStart);
+            chordTrack.addEvent (juce::MidiMessage::noteOff (1, pitch, static_cast<unsigned char> (64)), barEnd);
+        }
+    }
+
+    midiFile.addTrack (chordTrack);
+
+    //----- Track 2: melody (positioned by beat) -----
+    juce::MidiMessageSequence melodyTrack;
+
+    for (const auto& note : data->melody)
+    {
+        if (note.pitch < 0 || note.pitch >= 128) continue;
+
+        double startTick = note.startBeat * ticksPerQuarterNote;
+        double endTick = (note.startBeat + note.duration) * ticksPerQuarterNote;
+
+        melodyTrack.addEvent (juce::MidiMessage::noteOn (2, note.pitch, static_cast<unsigned char> (80)), startTick);
+        melodyTrack.addEvent (juce::MidiMessage::noteOff (2, note.pitch, static_cast<unsigned char> (64)), endTick);
+    }
+
+    midiFile.addTrack (melodyTrack);
+
+    juce::FileOutputStream out (destination);
+    if (out.failedToOpen())
+        return false;
+
+    return midiFile.writeTo (out);
 }

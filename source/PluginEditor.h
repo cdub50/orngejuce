@@ -22,7 +22,7 @@
       - ComboBoxes for key root, scale type, bar length, and chord voicing.
       - Sliders for BPM, chord density, melody density, and humanize.
       - Toggle button for host BPM enable/disable.
-      - Generate All / Generate Chords / Generate Melody buttons.
+      - Generate All / Generate Chords / Generate Melody buttons + Export MIDI.
       - The PianoRollComponent for visualization.
 */
 class ChordGenAudioEditor  : public juce::AudioProcessorEditor
@@ -75,6 +75,9 @@ private:
 
     // Generate Melody button — regenerates only the melody line.
     juce::TextButton generateMelodyButton;
+
+    // Export MIDI button — saves the generated chords + melody as a .mid file.
+    juce::TextButton exportMidiButton;
 
     // Labels for left-panel controls.
     std::unique_ptr<juce::Label> keyRootLabel;

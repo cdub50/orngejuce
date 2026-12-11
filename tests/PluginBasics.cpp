@@ -2,6 +2,8 @@
 #include <PluginProcessor.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <set>
+#include <cmath>
 
 TEST_CASE ("one is equal to one", "[dummy]")
 {
@@ -206,6 +208,116 @@ TEST_CASE ("chord size controls notes per chord", "[generation]")
     CHECK (plugin.getChordSizeIndex() == 2);
     plugin.setChordSizeValue (0.f);
     CHECK (plugin.getChordSizeIndex() == 0);
+}
+
+TEST_CASE ("midi export writes a valid two-track file", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+    plugin.setCachedDensityChords (1.0f);  // 4 chords/bar → 12 notes/bar (triads)
+    plugin.setCachedDensityMelody (1.0f);
+    plugin.regenerate();
+
+    auto data = plugin.getGeneratedData();
+    REQUIRE (data != nullptr);
+
+    int expectedChordNotes = 0;
+    for (const auto& c : data->chords)
+        expectedChordNotes += c.numNotes;
+    int expectedMelodyNotes = static_cast<int> (data->melody.size());
+
+    auto tempFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                          .getChildFile ("chordgen_export_test.mid");
+    tempFile.deleteFile();
+
+    SECTION ("export succeeds and the file reads back with the right note counts")
+    {
+        CHECK (plugin.exportMidiToFile (tempFile));
+        REQUIRE (tempFile.existsAsFile());
+        CHECK (tempFile.getSize() > 4);
+
+        juce::MidiFile readBack;
+        auto stream = tempFile.createInputStream();
+        REQUIRE (stream != nullptr);
+        CHECK (readBack.readFrom (*stream));
+        CHECK (readBack.getNumTracks() == 2);
+
+        int chordNoteOns = 0, melodyNoteOns = 0;
+        auto* t0 = readBack.getTrack (0);
+        auto* t1 = readBack.getTrack (1);
+        REQUIRE (t0 != nullptr);
+        REQUIRE (t1 != nullptr);
+
+        for (int i = 0; i < t0->getNumEvents(); ++i)
+            if (t0->getEventPointer (i)->message.isNoteOn())
+                ++chordNoteOns;
+        for (int i = 0; i < t1->getNumEvents(); ++i)
+            if (t1->getEventPointer (i)->message.isNoteOn())
+                ++melodyNoteOns;
+
+        CHECK (chordNoteOns == expectedChordNotes);
+        CHECK (melodyNoteOns == expectedMelodyNotes);
+    }
+
+    SECTION ("chord notes are scheduled at bar boundaries")
+    {
+        REQUIRE (plugin.exportMidiToFile (tempFile));
+
+        juce::MidiFile readBack;
+        auto stream = tempFile.createInputStream();
+        REQUIRE (stream != nullptr);
+        REQUIRE (readBack.readFrom (*stream));
+
+        auto* chordTrack = readBack.getTrack (0);
+        REQUIRE (chordTrack != nullptr);
+
+        // Default bar length = 4 bars in 4/4 at 480 tpq → bar starts at
+        // ticks {0, 1920, 3840, 5760}.
+        std::set<double> chordNoteOnTicks;
+        for (int i = 0; i < chordTrack->getNumEvents(); ++i)
+        {
+            auto& msg = chordTrack->getEventPointer (i)->message;
+            if (msg.isNoteOn())
+                chordNoteOnTicks.insert (msg.getTimeStamp());
+        }
+
+        const std::set<double> expected { 0.0, 1920.0, 3840.0, 5760.0 };
+        CHECK (chordNoteOnTicks == expected);
+    }
+
+    tempFile.deleteFile();
+}
+
+TEST_CASE ("processBlock schedules chord notes at bar positions", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+    plugin.setCachedDensityChords (1.0f);  // 4 chords/bar → 12 notes/bar
+    plugin.setCachedBarLength (0);          // 4 bars
+    plugin.prepareToPlay (44100.0, 512);
+
+    juce::AudioBuffer<float> audio (2, 512);
+    juce::MidiBuffer midi;
+    plugin.processBlock (audio, midi);
+
+    const double samplesPerQuarter = 44100.0 * 60.0 / 120.0;  // 22050 at 120 BPM
+
+    // A note-on must exist at every bar start (0, 4qp, 8qp, 12qp samples).
+    // Before the bar-offset fix all chord notes sat at sample 0, so bars 1-3
+    // would have no chord note-ons.
+    for (int bar = 0; bar < 4; ++bar)
+    {
+        const double expectedSample = bar * 4.0 * samplesPerQuarter;
+        bool found = false;
+        for (const auto& md : midi)
+        {
+            if (md.getMessage().isNoteOn()
+                && std::abs (static_cast<double> (md.samplePosition) - expectedSample) < 1.0)
+            {
+                found = true;
+                break;
+            }
+        }
+        CHECK (found);
+    }
 }
 
 namespace
