@@ -4,12 +4,17 @@
 
 //==============================================================================
 ChordGenAudioProcessor::ChordGenAudioProcessor ()
-    // MIDI effect: no audio buses. In JUCE 8, BusesProperties only describes
-    // audio buses; MIDI I/O is declared via the JucePlugin_WantsMidiInput /
-    // JucePlugin_ProducesMidiOutput macros (set from NEEDS_MIDI_INPUT /
-    // NEEDS_MIDI_OUTPUT in CMakeLists.txt) and the VST3 wrapper creates the
-    // MIDI event buses from those macros.
-    : AudioProcessor (AudioProcessor::BusesProperties()),
+    // ChordGen is a MIDI effect (MIDI in -> MIDI out), but hosts such as
+    // Ableton Live refuse to load VST3 plugins that declare no audio I/O at
+    // all. We therefore expose transparent stereo main input/output buses
+    // (audio is passed through untouched in processBlock) so the plugin
+    // loads in every host. MIDI I/O is declared via the
+    // JucePlugin_WantsMidiInput / JucePlugin_ProducesMidiOutput macros (set
+    // from NEEDS_MIDI_INPUT / NEEDS_MIDI_OUTPUT in CMakeLists.txt) and the
+    // VST3 wrapper creates the MIDI event buses from those macros.
+    : AudioProcessor (AudioProcessor::BusesProperties()
+                          .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       lastGeneratedData (std::make_shared<GeneratedData>())
 {
     // Create APVTS with all parameters (JUCE 8 API).
@@ -170,7 +175,7 @@ void ChordGenAudioProcessor::queryHostTransport (juce::AudioPlayHead* inPlayHead
 void ChordGenAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                           juce::MidiBuffer& midiBuffer)
 {
-    buffer.clear();
+    // Audio is passed through untouched (transparent) — see constructor note.
     queryHostTransport (getPlayHead());
 
     auto outMidi = midiBuffer;
@@ -193,7 +198,7 @@ void ChordGenAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 void ChordGenAudioProcessor::processBlock (juce::AudioBuffer<double>& buffer,
                                           juce::MidiBuffer& midiBuffer)
 {
-    buffer.clear();
+    // Audio is passed through untouched (transparent) — see constructor note.
     queryHostTransport (getPlayHead());
 
     auto outMidi = midiBuffer;
