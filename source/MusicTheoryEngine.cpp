@@ -67,13 +67,10 @@ juce::Array<int> MusicTheoryEngine::buildDiatonicChord (int rootMidi, int degree
         int thirdIdx = i * 2;
         if (thirdIdx < static_cast<int> (intervals.size()))
         {
-            // Calculate the actual semitone offset by summing scale intervals
-            int semitoneOffset = intervals[0];  // base root offset
-            for (int j = 1; j <= thirdIdx; ++j)
-            {
-                semitoneOffset += intervals[static_cast<size_t> (j)];
-            }
-            pitches.add (rootMidi + semitoneOffset);
+            // The intervals array already holds cumulative semitone offsets
+            // from the scale root, so the offset for a degree is simply
+            // intervals[degree] (summing them would give wrong pitches).
+            pitches.add (rootMidi + intervals[static_cast<size_t> (thirdIdx)]);
         }
     }
     

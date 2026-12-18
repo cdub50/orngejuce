@@ -2,12 +2,14 @@
 #include "PatternSyncEngine.h"
 
 //==============================================================================
-int ChordGenerator::densityToNumChordsPerBar (float density) noexcept
+int ChordGenerator::densityToSlicesPerBar (float density) noexcept
 {
-    // Map density 0.0-1.0 to 1-4 chords per bar.
-    // At 0.1 density → 1 chord/bar; at 1.0 density → 4 chords/bar.
-    int chords = static_cast<int> (std::round (1.f + density * 3.f));
-    return juce::jlimit (1, 4, chords);
+    // Map density 0.0-1.0 to rhythmic slice counts per bar:
+    // 1 (whole bar), 2 (halves), 3 (triplet feel), 4 (quarters),
+    // 6 (eighths), 8 (sixteenths).
+    static const int sliceCounts[] = { 1, 2, 3, 4, 6, 8 };
+    int idx = juce::jlimit (0, 5, static_cast<int> (std::round (density * 5.f)));
+    return sliceCounts[idx];
 }
 
 ChordGenerator::ChordBlock ChordGenerator::generateSingleBar (
@@ -18,16 +20,16 @@ ChordGenerator::ChordBlock ChordGenerator::generateSingleBar (
     ChordBlock block;
     std::fill (std::begin (block.pitches), std::end (block.pitches), -1);
 
-    int numChords = densityToNumChordsPerBar (density);
+    block.slicesPerBar = densityToSlicesPerBar (density);
+    block.slicePosition = 0.0;  // stamped by the processor from its parameter
+
     auto const& scaleIntervals = MusicTheoryEngine::getScaleIntervals (scale);
     auto harmonySequence = MusicTheoryEngine::getFunctionalHarmonySequence (scale);
     const int seqSize = static_cast<int> (harmonySequence.size());
 
-    int totalChords = 0;
-
-    for (int c = 0; c < numChords; ++c)
+    // One chord per bar, sliced rhythmically into slicesPerBar events.
     {
-        int harmonyIdx = (barIndex + c) % seqSize;
+        int harmonyIdx = barIndex % seqSize;
 
         // Occasional "surprise" chord: substitute a random diatonic degree
         // from the functional sequence so each seed produces a distinct
@@ -113,16 +115,15 @@ ChordGenerator::ChordBlock ChordGenerator::generateSingleBar (
         pitch3 = juce::jlimit (0, 127, pitch3);
         pitch5 = juce::jlimit (0, 127, pitch5);
 
-        int idx = totalChords;
+        int idx = 0;
         if (idx < 24) block.pitches[idx++] = chordRoot;
         if (idx < 24) block.pitches[idx++] = pitch3;
         if (idx < 24) block.pitches[idx++] = pitch5;
         if (pitch7 >= 0 && idx < 24) block.pitches[idx++] = pitch7;
         if (pitch9 >= 0 && idx < 24) block.pitches[idx++] = pitch9;
-        totalChords = idx;
+        block.numNotes = idx;
     }
 
-    block.numNotes = totalChords;
     block.barIndex = barIndex;
     return block;
 }

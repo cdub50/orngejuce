@@ -41,12 +41,11 @@ static MelodyGenerator::MelodyNote generateSingleMelodyNote (
     currentScaleDegree = juce::jlimit (0, static_cast<int> (intervals.size()) - 1,
                                       currentScaleDegree + step);
     
-    // Calculate the scale degree's semitone offset.
-    int semitoneOffset = intervals[0];
-    for (int j = 1; j <= currentScaleDegree; ++j)
-    {
-        semitoneOffset += intervals[static_cast<size_t> (j)];
-    }
+    // The intervals array already holds cumulative semitone offsets from the
+    // scale root, so the offset for a degree is simply intervals[degree].
+    // (Summing the cumulative values placed degrees >= 2 at wrong pitches,
+    // which broke the selected key/scale in generated melodies.)
+    int semitoneOffset = intervals[static_cast<size_t> (currentScaleDegree)];
     
     // Add octave jumps to keep melody in a comfortable range (C3=48 to E5=84).
     int melodyPitch = rootMidi + 12 + semitoneOffset;

@@ -14,9 +14,9 @@ ChordGenAudioEditor::ChordGenAudioEditor (ChordGenAudioProcessor& proc)
     addAndMakeVisible (*pianoRoll);
 
     // Set initial sizes (min height keeps all left-panel controls visible;
-    // grown for the chord-size selector and export-MIDI button row).
-    setSize (950, 792);
-    setResizeLimits (700, 740, 1600, 1200);
+    // grown for the chord-size selector, export-MIDI button and slice-position rows).
+    setSize (950, 850);
+    setResizeLimits (700, 800, 1600, 1200);
 }
 
 ChordGenAudioEditor::~ChordGenAudioEditor ()
@@ -139,14 +139,14 @@ void ChordGenAudioEditor::setupControls()
                          juce::Colour { 0xFF88AACC });
     addAndMakeVisible (bpmSlider);
 
-    //----- Chord Density Label -----
-    chordDensityLabel = std::make_unique<juce::Label> ("chordDensityLabel", "Chord Density");
+    //----- Chord Slices Label -----
+    chordDensityLabel = std::make_unique<juce::Label> ("chordDensityLabel", "Chord Slices");
     chordDensityLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
     chordDensityLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
     chordDensityLabel->setJustificationType (juce::Justification::topLeft);
     addAndMakeVisible (*chordDensityLabel);
 
-    //----- Chord Density Slider (0.0-1.0) -----
+    //----- Chord Slices Slider (0.0-1.0 → 1,2,3,4,6,8 slices/bar) -----
     chordDensitySlider.setRange (0.0, 1.0, 0.01);
     chordDensitySlider.setValue (audioProcessor.getChordDensity());
     chordDensitySlider.setSliderStyle (juce::Slider::LinearBar);
@@ -159,6 +159,27 @@ void ChordGenAudioEditor::setupControls()
     chordDensitySlider.setColour (juce::Slider::thumbColourId,
                                    juce::Colour { 0xFFDD8844 });
     addAndMakeVisible (chordDensitySlider);
+
+    //----- Slice Position Label -----
+    slicePositionLabel = std::make_unique<juce::Label> ("slicePositionLabel", "Slice Position");
+    slicePositionLabel->setFont (juce::Font (juce::FontOptions (13.f)).boldened());
+    slicePositionLabel->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    slicePositionLabel->setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (*slicePositionLabel);
+
+    //----- Slice Position Slider (0.0-1.0 phase within the bar) -----
+    slicePositionSlider.setRange (0.0, 1.0, 0.01);
+    slicePositionSlider.setValue (audioProcessor.getSlicePosition());
+    slicePositionSlider.setSliderStyle (juce::Slider::LinearBar);
+    slicePositionSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 20);
+    slicePositionSlider.onValueChange = [this]
+    {
+        audioProcessor.setSlicePositionValue (static_cast<float> (slicePositionSlider.getValue()));
+        onParameterChange();
+    };
+    slicePositionSlider.setColour (juce::Slider::thumbColourId,
+                                   juce::Colour { 0xFFCC66AA });
+    addAndMakeVisible (slicePositionSlider);
 
     //----- Melody Density Label -----
     melodyDensityLabel = std::make_unique<juce::Label> ("melodyDensityLabel", "Melody Density");
@@ -416,6 +437,11 @@ void ChordGenAudioEditor::resized()
     chordDensityLabel->setBounds (makeLabelRect (y, labelHeight));
     y += labelHeight + gapBetweenControls;
     chordDensitySlider.setBounds (makeRect (y, controlHeight));
+    y += controlHeight + gapBetweenControls;
+
+    slicePositionLabel->setBounds (makeLabelRect (y, labelHeight));
+    y += labelHeight + gapBetweenControls;
+    slicePositionSlider.setBounds (makeRect (y, controlHeight));
     y += controlHeight + gapBetweenControls;
 
     melodyDensityLabel->setBounds (makeLabelRect (y, labelHeight));

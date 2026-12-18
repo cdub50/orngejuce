@@ -61,10 +61,18 @@ ChordGenAudioProcessor::ChordGenAudioProcessor ()
                   0.f),
 
              // chord_density: Float 0.0-1.0, default 0.5.
+             // Rhythmic slices per bar: maps to {1,2,3,4,6,8}.
              std::make_unique<Parameter>
-                 (juce::ParameterID { "chord_density", 1 }, "Chord Density",
+                 (juce::ParameterID { "chord_density", 1 }, "Chord Slices",
                   juce::NormalisableRange<float> (0.f, 1.f),
                   0.5f),
+
+             // slice_position: Float 0.0-1.0, default 0.0 — phase of the
+             // chord-slice pattern within each bar.
+             std::make_unique<Parameter>
+                 (juce::ParameterID { "slice_position", 1 }, "Slice Position",
+                  juce::NormalisableRange<float> (0.f, 1.f),
+                  0.f),
 
              // melody_density: Float 0.0-1.0, default 0.5.
              std::make_unique<Parameter>
@@ -87,6 +95,7 @@ ChordGenAudioProcessor::ChordGenAudioProcessor ()
     barLengthParam    = apvts->getParameter ("bar_length");
     chordSizeParam    = apvts->getParameter ("chord_size");
     chordDensityParam = apvts->getParameter ("chord_density");
+    slicePositionParam= apvts->getParameter ("slice_position");
     melodyDensityParam= apvts->getParameter ("melody_density");
     humanizeParam     = apvts->getParameter ("humanize");
 
@@ -97,6 +106,7 @@ ChordGenAudioProcessor::ChordGenAudioProcessor ()
     cachedBarLength   = 0;
     cachedChordSize   = 0;
     cachedChordDensity= 0.5f;
+    cachedSlicePosition = 0.0;
     cachedMelodyDensity= 0.5f;
     cachedHumanize    = 0.0f;
 
@@ -108,6 +118,7 @@ ChordGenAudioProcessor::ChordGenAudioProcessor ()
     apvts->addParameterListener ("bar_length",    this);
     apvts->addParameterListener ("chord_size",    this);
     apvts->addParameterListener ("chord_density", this);
+    apvts->addParameterListener ("slice_position", this);
     apvts->addParameterListener ("melody_density",this);
     apvts->addParameterListener ("humanize",      this);
 
@@ -253,6 +264,7 @@ void ChordGenAudioProcessor::setStateInformation (const void* data, int sizeInBy
         barLengthParam    = apvts->getParameter ("bar_length");
         chordSizeParam    = apvts->getParameter ("chord_size");
         chordDensityParam = apvts->getParameter ("chord_density");
+        slicePositionParam= apvts->getParameter ("slice_position");
         melodyDensityParam= apvts->getParameter ("melody_density");
         humanizeParam     = apvts->getParameter ("humanize");
 
@@ -389,6 +401,10 @@ void ChordGenAudioProcessor::parameterChanged (const juce::String& parameterID, 
     {
         cachedChordDensity = chordDensityParam->getValue();
     }
+    else if (parameterID == "slice_position")
+    {
+        cachedSlicePosition = slicePositionParam->getValue();
+    }
     else if (parameterID == "melody_density")
     {
         cachedMelodyDensity = melodyDensityParam->getValue();
@@ -448,6 +464,8 @@ ChordGenAudioProcessor::generateChords (juce::Random& rng)
         std::fill (std::begin (db.pitches) + chordBlock.numNotes,
                    std::end (db.pitches), -1);
         db.numNotes = chordBlock.numNotes;
+        db.slicesPerBar = chordBlock.slicesPerBar;
+        db.slicePosition = cachedSlicePosition;
         chords.push_back (std::move (db));
     }
 
@@ -502,41 +520,46 @@ void ChordGenAudioProcessor::addGeneratedMidiToBuffer (
     int beatsPerBar = syncEngine_.getTimeSignatureNumerator();
     if (beatsPerBar <= 0) beatsPerBar = 4;
 
-    // Process chord notes (Note On → Note Off pairs). Each chord block owns
-    // its bar: notes sound for the whole bar, matching the piano-roll display
-    // (previously every chord note was scheduled at sample 0, so the chord
-    // "loop" never actually looped in the audio output).
+    // Process chord notes (Note On → Note Off pairs). Each bar's chord is
+    // sliced into slicesPerBar rhythmic events; slice onsets derive from the
+    // block's slicePosition phase. With 1 slice the chord sustains the whole
+    // bar (matching the piano-roll display).
     for (const auto& chord : data.chords)
     {
-        double barStartSample = static_cast<double> (chord.barIndex) * beatsPerBar * samplesPerQuarter;
-        double barEndSample = barStartSample + beatsPerBar * samplesPerQuarter;
+        const int slices = chord.slicesPerBar > 0 ? chord.slicesPerBar : 1;
+        const double durSamples = chord.sliceDurationBeats (beatsPerBar) * samplesPerQuarter;
 
-        for (int i = 0; i < chord.numNotes; ++i)
+        for (int k = 0; k < slices; ++k)
         {
-            int pitch = chord.pitches[static_cast<size_t> (i)];
-            if (pitch < 0 || pitch >= 128) continue;
+            const double sliceStartSample = chord.sliceOnsetBeat (k, beatsPerBar) * samplesPerQuarter;
 
-            // Apply humanization: slight random offset to note-on time.
-            int sampleOffset = 0;
-            if (humanize > 0.f)
+            for (int i = 0; i < chord.numNotes; ++i)
             {
-                double maxOffset = samplesPerQuarter * humanize * 0.5;
-                int maxInt = static_cast<int> (maxOffset);
-                juce::Random rng;
-                sampleOffset = rng.nextInt (juce::Range<int> (-maxInt, maxInt));
+                int pitch = chord.pitches[static_cast<size_t> (i)];
+                if (pitch < 0 || pitch >= 128) continue;
+
+                // Apply humanization: slight random offset to note-on time.
+                int sampleOffset = 0;
+                if (humanize > 0.f)
+                {
+                    double maxOffset = samplesPerQuarter * humanize * 0.5;
+                    int maxInt = static_cast<int> (maxOffset);
+                    juce::Random rng;
+                    sampleOffset = rng.nextInt (juce::Range<int> (-maxInt, maxInt));
+                }
+
+                // Note On at the slice onset (plus humanize offset).
+                int noteOnSample = static_cast<int> (sliceStartSample) + sampleOffset;
+                outputBuffer.addEvent (juce::MidiMessage::noteOn (1, static_cast<unsigned char> (pitch),
+                                                                 static_cast<unsigned char> (100)),
+                                      noteOnSample);
+
+                // Note Off one slice duration later.
+                int noteOffSample = noteOnSample + static_cast<int> (durSamples);
+                outputBuffer.addEvent (juce::MidiMessage::noteOff (1, static_cast<unsigned char> (pitch),
+                                                                  static_cast<unsigned char> (100)),
+                                       noteOffSample);
             }
-
-            // Note On at the bar start (plus humanize offset).
-            int noteOnSample = static_cast<int> (barStartSample) + sampleOffset;
-            outputBuffer.addEvent (juce::MidiMessage::noteOn (1, static_cast<unsigned char> (pitch),
-                                                             static_cast<unsigned char> (100)),
-                                          noteOnSample);
-
-            // Note Off at the bar end (chord sustains for the whole bar).
-            int noteOffSample = static_cast<int> (barEndSample) + sampleOffset;
-            outputBuffer.addEvent (juce::MidiMessage::noteOff (1, static_cast<unsigned char> (pitch),
-                                                              static_cast<unsigned char> (100)),
-                                   noteOffSample);
         }
     }
 
@@ -596,16 +619,21 @@ bool ChordGenAudioProcessor::exportMidiToFile (const juce::File& destination) co
 
     for (const auto& chord : data->chords)
     {
-        double barStart = static_cast<double> (chord.barIndex) * beatsPerBar * ticksPerQuarterNote;
-        double barEnd = barStart + beatsPerBar * ticksPerQuarterNote;
+        const int slices = chord.slicesPerBar > 0 ? chord.slicesPerBar : 1;
+        const double durTicks = chord.sliceDurationBeats (beatsPerBar) * ticksPerQuarterNote;
 
-        for (int i = 0; i < chord.numNotes; ++i)
+        for (int k = 0; k < slices; ++k)
         {
-            int pitch = chord.pitches[static_cast<size_t> (i)];
-            if (pitch < 0 || pitch >= 128) continue;
+            const double sliceStart = chord.sliceOnsetBeat (k, beatsPerBar) * ticksPerQuarterNote;
 
-            chordTrack.addEvent (juce::MidiMessage::noteOn (1, pitch, static_cast<unsigned char> (100)), barStart);
-            chordTrack.addEvent (juce::MidiMessage::noteOff (1, pitch, static_cast<unsigned char> (64)), barEnd);
+            for (int i = 0; i < chord.numNotes; ++i)
+            {
+                int pitch = chord.pitches[static_cast<size_t> (i)];
+                if (pitch < 0 || pitch >= 128) continue;
+
+                chordTrack.addEvent (juce::MidiMessage::noteOn (1, pitch, static_cast<unsigned char> (100)), sliceStart);
+                chordTrack.addEvent (juce::MidiMessage::noteOff (1, pitch, static_cast<unsigned char> (64)), sliceStart + durTicks);
+            }
         }
     }
 

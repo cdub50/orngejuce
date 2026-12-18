@@ -252,40 +252,54 @@ void PianoRollComponent::drawChord (juce::Graphics& g,
     // Only draw if visible in viewport.
     if (barX + barWidthDefault < 0 || barX > viewWidth) return;
 
-    // Draw each note in the chord as a horizontal bar.
+    // Draw each note in the chord as a horizontal bar. Sliced chords draw
+    // one stack per slice, positioned by the slice onset fraction.
     double pixelsPerNote = getPixelsPerNote();
 
-    for (int i = 0; i < chord.numNotes; ++i)
+    const int slices = chord.slicesPerBar > 0 ? chord.slicesPerBar : 1;
+    // Width of one sliced chord event (0.75 of a slice when sliced, so the
+    // rhythmic gaps are visible); whole-bar width when slices == 1.
+    const double eventWidthPx = slices >= 2
+        ? (static_cast<double> (barWidthDefault) / static_cast<double> (slices)) * 0.75
+        : static_cast<double> (barWidthDefault);
+
+    for (int k = 0; k < slices; ++k)
     {
-        int pitch = chord.pitches[static_cast<size_t> (i)];
-        if (pitch < 0 || pitch >= totalMidiNotes) continue;
+        const double sliceX = static_cast<double> (barX)
+                            + chord.sliceOnsetFraction (k) * static_cast<double> (barWidthDefault);
 
-        int y = noteToY (pitch);
-        int noteHeight = static_cast<int> (pixelsPerNote);
-
-        // Chord note: a rectangle with rounded corners, spanning the bar width, offset by 2px.
-        float radius = static_cast<float> (std::min (noteHeight, 10)) / 2.f;
-        float chordX = static_cast<float> (barX + 2);
-        float chordW = static_cast<float> (barWidthDefault - 4);
-        float chordH = static_cast<float> (std::max (noteHeight - 2, 3));
-        float chordY = static_cast<float> (y + 1);
-
-        // Draw outline first (slightly darker).
-        g.setColour (chordOutlineColour);
-        g.drawRoundedRectangle (chordX, chordY, chordW, chordH, radius, 1.5f);
-
-        // Draw fill.
-        g.setColour (chordColour);
-        g.fillRoundedRectangle (chordX, chordY, chordW, chordH, radius);
-
-        // Draw note number (MIDI) for small chords.
-        if (chord.numNotes <= 3)
+        for (int i = 0; i < chord.numNotes; ++i)
         {
-            g.setColour (juce::Colours::white);
-            g.setFont (8.f);
-            juce::String pitchLabel = juce::String (pitch);
-            g.drawText (pitchLabel, barX + 4, y + 1, 30, noteHeight,
-                       juce::Justification::centredLeft, true);
+            int pitch = chord.pitches[static_cast<size_t> (i)];
+            if (pitch < 0 || pitch >= totalMidiNotes) continue;
+
+            int y = noteToY (pitch);
+            int noteHeight = static_cast<int> (pixelsPerNote);
+
+            // Chord note: a rectangle with rounded corners at the slice position.
+            float radius = static_cast<float> (std::min (noteHeight, 10)) / 2.f;
+            float chordX = static_cast<float> (sliceX) + 2.f;
+            float chordW = std::max (static_cast<float> (eventWidthPx) - 4.f, 2.f);
+            float chordH = static_cast<float> (std::max (noteHeight - 2, 3));
+            float chordY = static_cast<float> (y + 1);
+
+            // Draw outline first (slightly darker).
+            g.setColour (chordOutlineColour);
+            g.drawRoundedRectangle (chordX, chordY, chordW, chordH, radius, 1.5f);
+
+            // Draw fill.
+            g.setColour (chordColour);
+            g.fillRoundedRectangle (chordX, chordY, chordW, chordH, radius);
+
+            // Draw note number (MIDI) for small chords.
+            if (chord.numNotes <= 3)
+            {
+                g.setColour (juce::Colours::white);
+                g.setFont (8.f);
+                juce::String pitchLabel = juce::String (pitch);
+                g.drawText (pitchLabel, static_cast<int> (sliceX) + 4, y + 1, 30, noteHeight,
+                           juce::Justification::centredLeft, true);
+            }
         }
     }
 }

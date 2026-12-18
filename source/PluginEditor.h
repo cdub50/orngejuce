@@ -55,8 +55,11 @@ private:
     // BPM slider (30-300).
     juce::Slider bpmSlider;
 
-    // Chord density slider (0.0-1.0).
+    // Chord slices slider (0.0-1.0 → 1,2,3,4,6,8 slices per bar).
     juce::Slider chordDensitySlider;
+
+    // Slice position slider (0.0-1.0 phase of the slice pattern within a bar).
+    juce::Slider slicePositionSlider;
 
     // Melody density slider (0.0-1.0).
     juce::Slider melodyDensitySlider;
@@ -86,6 +89,7 @@ private:
     std::unique_ptr<juce::Label> chordSizeLabel;
     std::unique_ptr<juce::Label> bpmLabel;
     std::unique_ptr<juce::Label> chordDensityLabel;
+    std::unique_ptr<juce::Label> slicePositionLabel;
     std::unique_ptr<juce::Label> melodyDensityLabel;
     std::unique_ptr<juce::Label> humanizeLabel;
     std::unique_ptr<juce::Label> hostBPMLabel;

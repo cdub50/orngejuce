@@ -28,6 +28,8 @@ public:
                           -1, -1, -1, -1, -1, -1,
                           -1, -1, -1, -1, -1, -1 };  ///< MIDI note numbers (unused = -1).
         int numNotes  { 0 };
+        int slicesPerBar { 1 };   ///< Rhythmic slices per bar (1 = whole-bar chord).
+        double slicePosition { 0.0 };  ///< Phase offset (0-1) of the slice pattern within the bar.
     };
 
     /**
@@ -55,9 +57,11 @@ public:
                                          juce::Random& rng) noexcept;
 
     /**
-        Convert chord density (0.0-1.0) to number of chords per bar (1-4).
+        Convert chord density (0.0-1.0) to rhythmic slices per bar:
+        {1, 2, 3, 4, 6, 8} — whole bar, halves, triplet feel, quarters,
+        eighths, sixteenths.
     */
-    static int densityToNumChordsPerBar (float density) noexcept;
+    static int densityToSlicesPerBar (float density) noexcept;
 
     ChordGenerator () = delete;
     ~ChordGenerator () = delete;

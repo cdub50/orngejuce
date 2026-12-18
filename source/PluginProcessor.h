@@ -85,13 +85,38 @@ public:
         read-only after construction, allowing safe sharing between threads. */
     struct GeneratedData
     {
-        /** A single chord: array of MIDI note numbers (pitches).
-            Supports up to 4 triads (12 notes) per bar. */
+        /** A single chord: array of MIDI note numbers (pitches), plus the
+            rhythmic slicing for the bar (how many slice events, and where
+            they sit within the bar). */
         struct ChordBlock
         {
             int barIndex{};
-            std::array<int, 24> pitches{};  // unused entries are -1 (up to 4 chords × 5 notes)
-            int numNotes{};
+            std::array<int, 24> pitches{};  // unused entries are -1
+            int numNotes{};                 // notes in the chord voicing
+            int slicesPerBar{1};             // rhythmic slices per bar (1 = whole bar)
+            double slicePosition{0.0};      // phase offset (0-1) of the slice pattern
+
+            /** Onset fraction (0-1) of slice `slice` within its bar. */
+            double sliceOnsetFraction (int slice) const noexcept
+            {
+                const int s = slicesPerBar > 0 ? slicesPerBar : 1;
+                return std::fmod (static_cast<double> (slice) / static_cast<double> (s)
+                                  + slicePosition, 1.0);
+            }
+
+            /** Onset in beats (from track start) of slice `slice` within the bar. */
+            double sliceOnsetBeat (int slice, double beatsPerBar) const noexcept
+            {
+                return static_cast<double> (barIndex) * beatsPerBar
+                     + sliceOnsetFraction (slice) * beatsPerBar;
+            }
+
+            /** Note duration in beats for a sliced chord event. */
+            double sliceDurationBeats (double beatsPerBar) const noexcept
+            {
+                const int s = slicesPerBar > 0 ? slicesPerBar : 1;
+                return s >= 2 ? (beatsPerBar / static_cast<double> (s)) * 0.75 : beatsPerBar;
+            }
         };
 
         /** A single melody note: pitch + start beat (within bar) + duration (in beats). */
@@ -185,6 +210,7 @@ public:
     juce::AudioProcessorParameter* getParamBarLength()   const { return barLengthParam; }
     juce::AudioProcessorParameter* getParamChordSize()   const { return chordSizeParam; }
     juce::AudioProcessorParameter* getParamChordDensity()const { return chordDensityParam; }
+    juce::AudioProcessorParameter* getParamSlicePosition()const { return slicePositionParam; }
     juce::AudioProcessorParameter* getParamMelodyDensity()const { return melodyDensityParam; }
     juce::AudioProcessorParameter* getParamHumanize()    const { return humanizeParam; }
 
@@ -262,6 +288,13 @@ public:
     
     float getChordDensity()  const { return chordDensityParam->getValue(); }
     void setChordDensityValue (float val) { chordDensityParam->setValueNotifyingHost (val); }
+
+    float getSlicePosition() const { return slicePositionParam->getValue(); }
+    void setSlicePositionValue (float val)
+    {
+        cachedSlicePosition = val;
+        slicePositionParam->setValueNotifyingHost (val);
+    }
     
     float getMelodyDensity() const { return melodyDensityParam->getValue(); }
     void setMelodyDensityValue (float val) { melodyDensityParam->setValueNotifyingHost (val); }
@@ -277,6 +310,7 @@ public:
     void setCachedBarLength    (int val) { cachedBarLength = val; }
     void setCachedChordSize    (int val) { cachedChordSize = val; }
     void setCachedDensityChords(float val) { cachedChordDensity = val; }
+    void setCachedSlicePosition  (double val) { cachedSlicePosition = val; }
     void setCachedDensityMelody(float val) { cachedMelodyDensity = val; }
     void setCachedKeyRoot      (int val) { cachedKeyRoot = val; }
     void setCachedScaleType    (int val) { cachedScaleType = val; }
@@ -293,6 +327,7 @@ private:
     juce::AudioProcessorParameter*  barLengthParam   = nullptr;
     juce::AudioProcessorParameter*  chordSizeParam   = nullptr;
     juce::AudioProcessorParameter*  chordDensityParam= nullptr;
+    juce::AudioProcessorParameter*  slicePositionParam= nullptr;
     juce::AudioProcessorParameter*  melodyDensityParam= nullptr;
     juce::AudioProcessorParameter*  humanizeParam    = nullptr;
 
@@ -321,6 +356,7 @@ private:
     int    cachedBarLength   { 0 };   // 0-3 (4, 8, 16, 32)
     int    cachedChordSize   { 0 };   // 0-2 (3, 4, 5 notes per chord)
     float  cachedChordDensity{ 0.5f }; // 0.0-1.0
+    double cachedSlicePosition { 0.0 }; // 0.0-1.0 phase of the slice pattern
     float  cachedMelodyDensity{ 0.5f }; // 0.0-1.0
     float  cachedHumanize    { 0.0f }; // 0.0-1.0
 

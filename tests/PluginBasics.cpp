@@ -144,36 +144,69 @@ TEST_CASE ("bar length controls chord count", "[generation]")
     CHECK (data32->chords.size() == 32);
 }
 
-TEST_CASE ("density controls chords per bar", "[generation]")
+TEST_CASE ("chord density controls rhythmic slices per bar", "[generation]")
 {
     ChordGenAudioProcessor plugin;
 
-    // Density 0.0 maps to 1 chord per bar (3-note triad); density 1.0
-    // maps to 4 chords per bar (up to 12 notes). See
-    // ChordGenerator::densityToNumChordsPerBar.
-    plugin.setCachedDensityChords (0.0f);  // 1 chord/bar → triad
+    // Density 0.0 → 1 slice per bar (whole-bar chord); density 1.0 → 8
+    // slices (sixteenths). See ChordGenerator::densityToSlicesPerBar.
+    plugin.setCachedDensityChords (0.0f);
     plugin.regenerate();
     auto dataMin = plugin.generatePublic();
+    int maxSlicesMin = 0;
     int maxNotesMin = 0;
     for (const auto& c : dataMin->chords)
+    {
+        maxSlicesMin = std::max (maxSlicesMin, c.slicesPerBar);
         maxNotesMin = std::max (maxNotesMin, c.numNotes);
-    CHECK (maxNotesMin == 3);  // One triad per bar
+    }
+    CHECK (maxSlicesMin == 1);   // Whole-bar chord
+    CHECK (maxNotesMin == 3);    // Default triad voicing
 
-    plugin.setCachedDensityChords (1.0f);  // 4 chords/bar
+    plugin.setCachedDensityChords (1.0f);
     plugin.regenerate();
     auto dataMax = plugin.generatePublic();
-    int maxNotesMax = 0;
+    int maxSlicesMax = 0;
     for (const auto& c : dataMax->chords)
-        maxNotesMax = std::max (maxNotesMax, c.numNotes);
-    CHECK (maxNotesMax == 12);  // Four triads per bar
-    CHECK (maxNotesMax >= maxNotesMin);  // Higher density should produce more notes
+        maxSlicesMax = std::max (maxSlicesMax, c.slicesPerBar);
+    CHECK (maxSlicesMax == 8);   // Sixteenths
+    CHECK (maxSlicesMax > maxSlicesMin);
+}
+
+TEST_CASE ("slice position shifts chord onsets", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+    plugin.setCachedDensityChords (1.0f);  // 8 slices per bar
+    plugin.setCachedSlicePosition (0.5);
+    plugin.regenerate();
+
+    auto data = plugin.generatePublic();
+    REQUIRE (data != nullptr);
+    REQUIRE (!data->chords.empty());
+
+    const auto& c = data->chords[0];
+    CHECK (c.slicesPerBar == 8);
+
+    // Position 0.5 shifts every slice by half a bar: slice 0 lands at 0.5,
+    // slice 4 wraps to 0.0 ((4/8 + 0.5) mod 1).
+    CHECK (std::abs (c.sliceOnsetFraction (0) - 0.5) < 1e-9);
+    CHECK (std::abs (c.sliceOnsetFraction (4) - 0.0) < 1e-9);
+
+    // Position 0 puts the slices back on the bar grid.
+    plugin.setCachedSlicePosition (0.0);
+    plugin.regenerate();
+    auto data2 = plugin.generatePublic();
+    const auto& c2 = data2->chords[0];
+    CHECK (std::abs (c2.sliceOnsetFraction (0) - 0.0) < 1e-9);
+    CHECK (std::abs (c2.sliceOnsetFraction (4) - 0.5) < 1e-9);
 }
 
 TEST_CASE ("chord size controls notes per chord", "[generation]")
 {
     ChordGenAudioProcessor plugin;
 
-    // Maximum density → 4 chords per bar; chord size index 0-2 → 3/4/5 notes.
+    // Chord size index 0-2 → 3/4/5 notes per chord (one chord per bar,
+    // rhythmically sliced by the density control).
     plugin.setCachedDensityChords (1.0f);
 
     plugin.setCachedChordSize (0);  // 3 notes (triad)
@@ -182,7 +215,7 @@ TEST_CASE ("chord size controls notes per chord", "[generation]")
     int maxNotesTriad = 0;
     for (const auto& c : dataTriad->chords)
         maxNotesTriad = std::max (maxNotesTriad, c.numNotes);
-    CHECK (maxNotesTriad == 12);  // Four triads per bar
+    CHECK (maxNotesTriad == 3);  // One triad per bar
 
     plugin.setCachedChordSize (1);  // 4 notes (7th chords)
     plugin.regenerate();
@@ -190,7 +223,7 @@ TEST_CASE ("chord size controls notes per chord", "[generation]")
     int maxNotes7th = 0;
     for (const auto& c : data7th->chords)
         maxNotes7th = std::max (maxNotes7th, c.numNotes);
-    CHECK (maxNotes7th == 16);  // Four 7th chords per bar
+    CHECK (maxNotes7th == 4);  // One 7th chord per bar
 
     plugin.setCachedChordSize (2);  // 5 notes (9th chords)
     plugin.regenerate();
@@ -198,7 +231,7 @@ TEST_CASE ("chord size controls notes per chord", "[generation]")
     int maxNotes9th = 0;
     for (const auto& c : data9th->chords)
         maxNotes9th = std::max (maxNotes9th, c.numNotes);
-    CHECK (maxNotes9th == 20);  // Four 9th chords per bar
+    CHECK (maxNotes9th == 5);  // One 9th chord per bar
     CHECK (maxNotes9th > maxNotes7th);
     CHECK (maxNotes7th > maxNotesTriad);
 
@@ -222,7 +255,7 @@ TEST_CASE ("midi export writes a valid two-track file", "[generation]")
 
     int expectedChordNotes = 0;
     for (const auto& c : data->chords)
-        expectedChordNotes += c.numNotes;
+        expectedChordNotes += c.numNotes * c.slicesPerBar;
     int expectedMelodyNotes = static_cast<int> (data->melody.size());
 
     auto tempFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
@@ -260,6 +293,9 @@ TEST_CASE ("midi export writes a valid two-track file", "[generation]")
 
     SECTION ("chord notes are scheduled at bar boundaries")
     {
+        plugin.setCachedDensityChords (0.f);  // 1 slice → whole-bar chords
+        plugin.regenerate();
+
         REQUIRE (plugin.exportMidiToFile (tempFile));
 
         juce::MidiFile readBack;
@@ -284,6 +320,52 @@ TEST_CASE ("midi export writes a valid two-track file", "[generation]")
         CHECK (chordNoteOnTicks == expected);
     }
 
+    tempFile.deleteFile();
+}
+
+TEST_CASE ("generated and exported pitches follow the selected key", "[generation]")
+{
+    ChordGenAudioProcessor plugin;
+    plugin.setCachedKeyRoot (5);   // F
+    plugin.setCachedScaleType (0); // Major
+    plugin.setCachedDensityChords (1.0f);
+    plugin.setCachedDensityMelody (1.0f);
+    plugin.regenerate();
+
+    auto data = plugin.getGeneratedData();
+    REQUIRE (data != nullptr);
+
+    // F major pitch classes: F G A Bb C D E = {5, 7, 9, 10, 0, 2, 4}
+    const std::set<int> fMajor { 5, 7, 9, 10, 0, 2, 4 };
+
+    for (const auto& c : data->chords)
+        for (int i = 0; i < c.numNotes; ++i)
+            CHECK (fMajor.count (c.pitches[static_cast<size_t> (i)] % 12) == 1);
+
+    for (const auto& m : data->melody)
+        CHECK (fMajor.count (m.pitch % 12) == 1);
+
+    // The exported file must carry the same pitch classes.
+    auto tempFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                          .getChildFile ("chordgen_key_test.mid");
+    tempFile.deleteFile();
+    REQUIRE (plugin.exportMidiToFile (tempFile));
+
+    juce::MidiFile readBack;
+    auto stream = tempFile.createInputStream();
+    REQUIRE (stream != nullptr);
+    REQUIRE (readBack.readFrom (*stream));
+
+    for (int t = 0; t < readBack.getNumTracks(); ++t)
+    {
+        auto* track = readBack.getTrack (t);
+        for (int i = 0; i < track->getNumEvents(); ++i)
+        {
+            auto& msg = track->getEventPointer (i)->message;
+            if (msg.isNoteOn())
+                CHECK (fMajor.count (msg.getNoteNumber() % 12) == 1);
+        }
+    }
     tempFile.deleteFile();
 }
 
